@@ -1,58 +1,33 @@
-# braswell-hdmi-fix
+# braswell-linux-setup
 
-Fixes HDMI **NO SIGNAL** without `nomodeset` on some Intel Braswell / Cherry Trail mini PCs under Linux,
-which also restores GPU acceleration, native resolutions and HDMI audio.
+Small, self-checking fixes that turn a fresh Linux install on Intel Braswell / Cherry Trail mini PCs into a usable
+daily driver. Each fix detects **its own fault or component** rather than a PC model, says why it does or does not
+apply, refuses when unsure, and can be undone.
 
-**Tested on one machine:** ERVPES B20E (Pentium J3710, HD Graphics 405 `8086:22b1`, BIOS `BSW_0128_0103`),
-MX Linux 25.3 (Debian 13), kernel 6.12.118, GRUB, initramfs-tools.
+**HDMI shows NO SIGNAL unless you boot with `nomodeset`?** See [fixes/hdmi-ghost-edp](fixes/hdmi-ghost-edp/README.md).
 
-> **Status.** On that PC the patched table has run through normal reboots at 1080p60 with acceleration and HDMI
-> audio, installed with earlier one-off scripts. This tool's `patch` output is byte-identical to that table, and
-> the parser, checks and GRUB text editing have unit tests. The tool's own `dump`, `test`, `confirm`, `apply` and
-> `undo` steps **have not yet been run end to end on hardware**. Keep a live USB at hand. Reports welcome.
-
-## The fault
-
-The firmware's Video BIOS Table (VBT) lists an eDP (laptop-style) screen on port B that does not exist, and gives it
-the same DDC pin as the real HDMI port. `i915` finds no panel, falls back to "HDMI B", claims the pin, rejects the
-real port, and sends the picture nowhere:
+| Fix | Symptom | Applies only if |
+|---|---|---|
+| [hdmi-ghost-edp](fixes/hdmi-ghost-edp/README.md) | NO SIGNAL, no GPU acceleration, stuck resolution, no HDMI audio | Cherryview graphics **and** a conflicting firmware entry **and** a matching driver log |
+| unused-broadcom-wl | Kernel warning at boot from `wl` | `wl` is installed, not in use, no Broadcom network device, another Wi-Fi driver works |
+| smart-without-drives | `smartmontools` fails at boot | every disk is eMMC/SD |
+| clock-utc | Hardware clock kept in local time | no Windows partition or EFI files, system clock synchronized |
 
 ```
-[ENCODER:98:DP B] failed to retrieve link info, disabling eDP
-[ENCODER:110:HDMI C] DDC pin 4 already claimed by [ENCODER:98:HDMI B]
+./setup check                         # read-only; needed / not-needed / refused / manual
+./setup report                        # read-only summary
+sudo ./setup apply clock-utc          # one or more names; acts only on "needed"
+sudo ./setup undo clock-utc           # reverts only what this tool recorded
 ```
 
-The fix zeroes the `device_type` of that one entry in a *copy* of the table, corrects the checksum, and loads it with
-`i915.vbt_firmware=`. At most three bytes change. The BIOS is never written.
+The HDMI fix is `manual` on purpose: it needs reboots and someone watching the screen. The check cannot see a Windows
+disk that is unplugged, or a drive you attach later.
 
-## Use
+## Scope and status
 
-Requires Python 3, systemd, GRUB and initramfs-tools, with `/boot` on plain ext4 or XFS.
+Needs Python 3, systemd and initramfs-tools; the HDMI fix also needs GRUB. Fedora, Arch and sysvinit are not
+supported. Only [one machine](tested/ervpes-b20e.md) has been tested; see there for exactly what was and was not.
+The same settings were first made by hand on that PC. `./setup check` and `report` have run on it; **`setup apply` and
+`undo`, and the HDMI tool's reboot steps, have only been tested with fakes or unit tests.**
 
-```
-./braswell-hdmi-fix check          # read-only, no root
-sudo ./braswell-hdmi-fix dump      # then: reboot (dark screen, returns by itself in ~3 min)
-sudo ./braswell-hdmi-fix check     # must now say the dump shows the fault
-sudo ./braswell-hdmi-fix test      # then: reboot
-sudo ./braswell-hdmi-fix confirm   # within 5 minutes of the test boot, only if you see a picture
-sudo ./braswell-hdmi-fix apply     # then: reboot
-sudo ./braswell-hdmi-fix undo      # back to the previous setup at any time
-```
-
-Leave the GRUB menu alone: each one-time entry is used once. If a screen stays dark for 14 minutes, hold the power
-button and start again. After `apply`, GRUB also offers **Safe display (nomodeset)**.
-
-## When it refuses
-
-Everything else is refused: other graphics chips, laptop or tablet chassis, a connected eDP panel, unknown table
-layouts (only BDB 194), tables without exactly this conflict, logs that do not show the fault, an existing VBT
-override, unsupported boot setups, and `apply` without a recorded successful test of the same table.
-
-## Good to know
-
-- The kernel reports itself as tainted, because `vbt_firmware` is marked as an unsafe option.
-- The table belongs to one BIOS version. Before a BIOS update run `undo`, remove `/var/lib/braswell-hdmi-fix`
-  and start over afterwards.
-- No firmware tables are included here; please do not attach yours to issues. Post `check` output instead.
-
-Tests: `python3 -m unittest discover tests`. License: MIT.
+Tests: `python3 -m unittest discover tests`. Agents: read [AGENTS.md](AGENTS.md). License: MIT.

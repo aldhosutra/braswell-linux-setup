@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+"""braswell-linux-setup: run every fix's own check; apply or undo one or more fixes.
+
+  ./setup check              read-only, no root needed (root gives fuller answers)
+  sudo ./setup apply FIX...  only acts on fixes whose check says "needed"
+  sudo ./setup undo FIX...   only reverts what this tool recorded doing
+  ./setup report             read-only health summary
+
+Exit codes: 0 ok, 1 refused or failed, 2 usage error.
+"""
+import argparse, importlib.util, os, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+common = load(os.path.join(HERE, "fixes", "common.py"), "common")
+FIXES = {n: load(os.path.join(HERE, "fixes", n, "fix.py"), "fix_" + n.replace("-", "_"))
+         for n in sorted(os.listdir(os.path.join(HERE, "fixes")))
+         if os.path.isfile(os.path.join(HERE, "fixes", n, "fix.py"))}
+
+
+def main():
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    ap = argparse.ArgumentParser(prog="setup", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check")
+    sub.add_parser("report")
+    for c in ("apply", "undo"):
+        sub.add_parser(c).add_argument("fix", nargs="+", choices=sorted(FIXES))
+    a = ap.parse_args()
+    if a.cmd == "report":
+        common.report()
+        return 0
+    if a.cmd == "check":
+        for n, f in FIXES.items():
+            try:
+                st, why = f.check()
+            except (common.Refuse, OSError) as e:
+                st, why = "refused", str(e)
+            print("%-22s %-10s %s" % (n, st, why))
+        return 0
+    if os.geteuid():
+        print("REFUSED: run as root (sudo)", file=sys.stderr)
+        return 1
+    rc = 0
+    for n in a.fix:
+        f = FIXES[n]
+        try:
+            if a.cmd == "apply":
+                st, why = f.check()
+                if st == "needed":
+                    f.apply()
+                    st, why = f.check()
+                    if st == "needed":
+                        raise common.Refuse("applied, but the check still says needed: " + why)
+                    print("%s: applied (%s)" % (n, why))
+                else:
+                    print("%s: nothing done, %s: %s" % (n, st, why))
+                    rc = rc or (st == "refused")
+            else:
+                print("%s: %s" % (n, "undone" if f.undo() else "nothing recorded to undo"))
+        except (common.Refuse, OSError) as e:
+            print("%s: REFUSED: %s" % (n, e), file=sys.stderr)
+            rc = 1
+    return int(rc)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

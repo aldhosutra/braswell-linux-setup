@@ -2,7 +2,7 @@
 import importlib.machinery, importlib.util, os, struct, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_l = importlib.machinery.SourceFileLoader("fix", os.path.join(HERE, "..", "braswell-hdmi-fix"))
+_l = importlib.machinery.SourceFileLoader("fix", os.path.join(HERE, "..", "fixes", "hdmi-ghost-edp", "braswell-hdmi-fix"))
 fix = importlib.util.module_from_spec(importlib.util.spec_from_loader("fix", _l))
 import sys
 sys.dont_write_bytecode = True

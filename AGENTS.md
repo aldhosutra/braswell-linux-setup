@@ -1,33 +1,42 @@
 # Instructions for agents
 
-This repository repairs one specific fault: an Intel Braswell/Cherry Trail PC that shows NO SIGNAL on HDMI unless
-booted with `nomodeset`, because its VBT declares a non-existent eDP panel. Read README.md first.
+Read README.md first. This repository contains independent fixes; each one decides for itself whether it applies.
 
 ## Rules
 
-- **Never bypass a refusal.** Do not edit checks, constants or state files to make a machine pass. On a device with a
-  real eDP panel this fix can black out the screen. If it refuses, report the reason and stop.
-- **Ask the user before** `dump`, `test`, `apply`, `undo` and every reboot. Say that the screen may be dark and that
-  unsaved work will be lost. Never reboot for them without a yes.
-- You cannot see their screen. Only the user can say whether the picture works; never run `confirm` on a guess.
+- **Never bypass a refusal.** Do not edit checks, constants, records or state files to make a machine pass. If
+  something refuses, report the reason and stop.
+- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`, and every reboot. Never reboot without a yes.
+- The HDMI fix can black out a device with a real built-in screen. Say that the screen may be dark and that unsaved
+  work will be lost. Only the user can see the picture; never run `confirm` on a guess.
 - Never ask for a password. Use `pkexec` (desktop pop-up) or have the user run the `sudo` command.
 - A reboot ends your session. Record progress first and tell the user how to come back.
-- Do not upload the dumped VBT or logs.
+- Do not upload dumped tables, logs, disk IDs or network details.
+- Go by `check`, not by PC model or CPU. `tested/` is a record, never a reason to act.
 
-## Procedure
+## Setting up a machine
 
-1. `./braswell-hdmi-fix check` and `status`. Any `FAIL` line: stop. Before a dump exists, the remaining `todo` line
-   is expected.
-2. With consent: `sudo ./braswell-hdmi-fix dump`. User reboots, leaves GRUB alone, screen is dark for about 3 minutes.
+1. Let pending updates finish first. If the kernel was updated, reboot before starting.
+2. `./setup report` and `./setup check`. Explain each result to the user.
+3. With consent, `sudo ./setup apply` the fixes marked `needed`. `unused-broadcom-wl` takes effect after a reboot.
+4. If `hdmi-ghost-edp` is `manual` and the symptoms match, follow the HDMI procedure below.
+5. After rebooting, run `./setup check` and `report` again, and have the user test sound, Wi-Fi, Bluetooth pairing,
+   suspend and a video. Do not call anything working that was not tested.
+
+## HDMI procedure (in `fixes/hdmi-ghost-edp/`)
+
+1. `./braswell-hdmi-fix check` and `status`. Any `FAIL` line: stop. Before a dump exists, the `todo` line is expected.
+2. With consent: `sudo ./braswell-hdmi-fix dump`. User reboots, leaves GRUB alone, dark screen for about 3 minutes.
 3. `sudo ./braswell-hdmi-fix check` must report `dump shows the ghost eDP fault`. Otherwise stop.
 4. With consent: `sudo ./braswell-hdmi-fix test`. User reboots. With a picture, they have 5 minutes for
    `sudo ./braswell-hdmi-fix confirm`; without one the PC returns by itself (up to 14 minutes if the driver stalls).
 5. After `confirm`, check `xrandr`, `glxinfo -B` (Accelerated: yes) and play a sound.
 6. With consent: `sudo ./braswell-hdmi-fix apply`, then a normal reboot and the same checks.
-7. Recovery: GRUB entry **Safe display (nomodeset)** after `apply`; `sudo ./braswell-hdmi-fix undo` to remove it all.
+7. Recovery: GRUB entry **Safe display (nomodeset)**; `sudo ./braswell-hdmi-fix undo` removes everything.
 
 ## Changing the code
 
-Standard library only. `patch()` must stay a pure function. Run `python3 -m unittest discover tests`. Widen a check
-only with evidence from real hardware, and add a synthetic test; never commit vendor tables. Keep the README status
-honest about what was tested. `CLAUDE.md` is a symlink to this file.
+Standard library only. A new fix is `fixes/<name>/fix.py` with `check()`, `apply()` and `undo()`; detect the fault or
+component, refuse when unsure, record what you change, and add tests. The HDMI `patch()` must stay a pure function.
+Never commit vendor tables. Widen a check only with hardware evidence. Keep "tested" claims honest. Run
+`python3 -m unittest discover tests`. `CLAUDE.md` is a symlink to this file.
