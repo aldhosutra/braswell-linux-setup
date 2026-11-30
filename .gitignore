@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.vbt
+*.bin
+*.rom
+i915_vbt
+i915_opregion

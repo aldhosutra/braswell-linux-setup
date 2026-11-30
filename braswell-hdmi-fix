@@ -1,0 +1,584 @@
+#!/usr/bin/python3 -I
+"""braswell-hdmi-fix: repair HDMI "NO SIGNAL" on Intel Braswell/Cherry Trail
+machines whose firmware VBT declares an eDP panel that does not exist.
+
+Standard library only. See README.md for the fault and AGENTS.md for the
+procedure. Exit codes: 0 ok, 1 refused/not applicable, 2 usage or I/O error.
+"""
+import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys, time
+
+NAME = "braswell-hdmi-fix"
+FW_REL = "i915/braswell-hdmi-fix.bin"
+OPT = "i915.vbt_firmware=" + FW_REL
+PCI_IDS = {"0x22b0", "0x22b1", "0x22b2", "0x22b3"}          # Cherryview/Braswell graphics
+LAPTOP_CHASSIS = {8, 9, 10, 11, 12, 14, 30, 31, 32}         # real built-in panels live here
+VBT_SIG, BDB_SIG = b"$VBT CHERRYVIEW", b"BIOS_DATA_BLOCK "
+BDB_VERSION, CHILD_SIZE = 194, 33                           # only layout validated on hardware
+OPREGION_SIG, OPREGION_VBT = b"IntelGraphicsMem", 0x400
+DVO_HDMI = {1: "B", 2: "C", 3: "D"}
+DVO_DPB = 7
+ROOT = "/"                                                  # overridden by the tests
+
+
+class Refuse(Exception):
+    pass
+
+
+def P(*a):
+    return os.path.join(ROOT, *[x.lstrip("/") for x in a])
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def rd(path, mode="r"):
+    with open(path, mode) as f:
+        return f.read()
+
+
+def wr(path, data, mode=0o644):
+    """Atomic write, so a power cut cannot leave a half-written boot file."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def rm(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def run(*cmd, check=True):
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if check and r.returncode:
+        raise Refuse("command failed: %s\n%s" % (" ".join(cmd), r.stdout))
+    return r.stdout
+
+
+# ---------------------------------------------------------------- pure VBT code
+
+def children(d):
+    """Yield (offset, bytes) for each child device; refuse unknown layouts."""
+    if len(d) < 70 or not d.startswith(VBT_SIG):
+        raise Refuse("not a Cherryview VBT")
+    size, bdb = struct.unpack_from("<H", d, 24)[0], struct.unpack_from("<I", d, 28)[0]
+    if size > len(d) or bdb + 22 > size or d[bdb:bdb + 16] != BDB_SIG:
+        raise Refuse("VBT header is malformed")
+    if sum(d[:size]) & 255:
+        raise Refuse("VBT checksum is wrong")
+    ver, hdr, bsz = struct.unpack_from("<HHH", d, bdb + 16)
+    if ver != BDB_VERSION:
+        raise Refuse("BDB version %d is not supported (only %d was validated)" % (ver, BDB_VERSION))
+    end = bdb + bsz
+    if end > size:
+        raise Refuse("BDB is larger than the VBT")
+    p, out = bdb + hdr, None
+    while p + 3 <= end:
+        ident, n = d[p], struct.unpack_from("<H", d, p + 1)[0]
+        if p + 3 + n > end:
+            raise Refuse("BDB block %d overruns the table" % ident)
+        if ident == 2:
+            if out is not None:
+                raise Refuse("more than one general-definitions block")
+            if n < 5 or d[p + 7] != CHILD_SIZE or (n - 5) % CHILD_SIZE:
+                raise Refuse("child device layout is not supported")
+            out = [(p + 8 + k * CHILD_SIZE, d[p + 8 + k * CHILD_SIZE:p + 8 + (k + 1) * CHILD_SIZE])
+                   for k in range((n - 5) // CHILD_SIZE)]
+        p += 3 + n
+    if out is None:
+        raise Refuse("no general-definitions block")
+    return out
+
+
+def ctype(c):
+    return struct.unpack_from("<H", c, 2)[0]
+
+
+def is_edp(c):
+    return bool(ctype(c) & (1 << 12)) and bool(ctype(c) & (1 << 2))
+
+
+def is_hdmi(c):
+    return bool(ctype(c) & (1 << 4)) and not ctype(c) & (1 << 11)
+
+
+def find_ghost(d):
+    """Return (offset, ddc_pin, hdmi_port) of the one conflicting eDP entry."""
+    kids = [(o, c) for o, c in children(d) if ctype(c)]
+    edp = [(o, c) for o, c in kids if is_edp(c)]
+    if len(edp) != 1:
+        raise Refuse("expected exactly one eDP entry, found %d" % len(edp))
+    off, e = edp[0]
+    if e[16] != DVO_DPB:
+        raise Refuse("the eDP entry is not on port B")
+    clash = [c for _, c in kids if is_hdmi(c) and c[16] in (2, 3) and c[19] == e[19] and c[19]]
+    if len(clash) != 1:
+        raise Refuse("no single HDMI entry shares the eDP entry's DDC pin")
+    return off, e[19], DVO_HDMI[clash[0][16]]
+
+
+def patch(d):
+    """Pure function: same input, same output. Changes 3 bytes at most."""
+    off, _, _ = find_ghost(d)
+    b = bytearray(d)
+    b[off + 2] = b[off + 3] = 0                      # device_type 0: i915 skips the entry
+    size = struct.unpack_from("<H", b, 24)[0]
+    b[26] = (b[26] - sum(b[:size])) & 255            # VBT checksum byte
+    return bytes(b)
+
+
+def log_evidence(log, pin, port):
+    """Both lines must come from an unpatched i915 boot with drm.debug=0x6."""
+    m = re.search(r"\[ENCODER:\d+:DP B\] failed to retrieve link info, disabling eDP", log)
+    c = re.search(r"\[ENCODER:\d+:HDMI %s\] DDC pin %d already claimed by \[ENCODER:\d+:HDMI B\]"
+                  % (port, pin), log)
+    missing = []
+    if not m:
+        missing.append("the driver did not report the eDP panel as absent")
+    if not c:
+        missing.append("the driver did not reject HDMI %s over DDC pin %d" % (port, pin))
+    if missing:
+        raise Refuse("log does not show this fault: " + "; ".join(missing))
+
+
+def vbt_from_opregion(b):
+    """Read the firmware's own VBT, which stays original even when overridden."""
+    if not b.startswith(OPREGION_SIG) or b[OPREGION_VBT:OPREGION_VBT + 4] != b"$VBT":
+        raise Refuse("the OpRegion has no VBT in mailbox 4")
+    size = struct.unpack_from("<H", b, OPREGION_VBT + 24)[0]
+    if OPREGION_VBT + size > len(b):
+        raise Refuse("truncated OpRegion")
+    return b[OPREGION_VBT:]
+
+
+# ------------------------------------------------------------ system inspection
+
+def state(*a):
+    return P("/var/lib", NAME, *a)
+
+
+def cmdline():
+    return rd(P("/proc/cmdline")).split()
+
+
+def default_args(text):
+    m = re.findall(r"^GRUB_CMDLINE_LINUX_DEFAULT=(.*)$", text, re.M)
+    if len(m) != 1 or not re.fullmatch(r"\"[^\"$`\\]*\"|'[^']*'", m[0].strip()):
+        raise Refuse("cannot safely edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub")
+    return m[0].strip()[1:-1].split()
+
+
+def set_args(text, args):
+    return re.sub(r"^GRUB_CMDLINE_LINUX_DEFAULT=.*$",
+                  lambda _: 'GRUB_CMDLINE_LINUX_DEFAULT="%s"' % " ".join(args), text, flags=re.M)
+
+
+def other_override(args):
+    return [a for a in args if a.startswith("i915.vbt_firmware=") and a != OPT]
+
+
+def hardware_problems():
+    bad = []
+    gpus = []
+    base = P("/sys/bus/pci/devices")
+    for dev in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        try:
+            if rd(os.path.join(base, dev, "class")).startswith("0x03"):
+                gpus.append((rd(os.path.join(base, dev, "vendor")).strip(),
+                             rd(os.path.join(base, dev, "device")).strip()))
+        except OSError:
+            pass
+    if not any(v == "0x8086" and i in PCI_IDS for v, i in gpus):
+        bad.append("no Intel Cherryview/Braswell graphics found (saw %s)" % (gpus or "none"))
+    try:
+        if int(rd(P("/sys/class/dmi/id/chassis_type"))) in LAPTOP_CHASSIS:
+            bad.append("this is a laptop/tablet chassis; its eDP panel may be real")
+    except (OSError, ValueError):
+        bad.append("cannot read the chassis type")
+    drm = P("/sys/class/drm")
+    for c in os.listdir(drm) if os.path.isdir(drm) else []:
+        if "-eDP-" in c:
+            try:
+                if rd(os.path.join(drm, c, "status")).strip() == "connected":
+                    bad.append("a built-in eDP panel is connected")
+            except OSError:
+                pass
+    return bad
+
+
+def system_problems():
+    bad = []
+    for tool in ("update-initramfs", "lsinitramfs", "update-grub", "grub-reboot", "grub-editenv",
+                 "grub-probe", "grub-mkrelpath", "systemctl"):
+        if not shutil.which(tool, path="/usr/sbin:/usr/bin:/sbin:/bin"):
+            bad.append("missing tool: " + tool)
+    if not os.path.isdir(P("/run/systemd/system")):
+        bad.append("systemd is not the running init system")
+    try:
+        other = other_override(cmdline() + default_args(rd(P("/etc/default/grub"))))
+        if other:
+            bad.append("another VBT override is already configured: " + ", ".join(sorted(set(other))))
+    except Refuse as e:
+        bad.append(str(e))
+    except OSError:
+        bad.append("cannot read /etc/default/grub")
+    return bad
+
+
+def need_root():
+    if os.geteuid():
+        raise Refuse("run this command as root (sudo)")
+
+
+def gate():
+    bad = hardware_problems() + system_problems()
+    if bad:
+        raise Refuse("not supported here:\n  - " + "\n  - ".join(bad))
+
+
+def need_evidence():
+    try:
+        vbt, log = rd(state("original.vbt"), "rb"), rd(state("dump-dmesg.txt"))
+    except FileNotFoundError:
+        raise Refuse("no dump yet: run 'dump', reboot, then try again")
+    off, pin, port = find_ghost(vbt)
+    log_evidence(log, pin, port)
+    return vbt, patch(vbt)
+
+
+# ------------------------------------------------------------- GRUB and services
+
+BEGIN, END = "# BEGIN " + NAME, "# END " + NAME
+
+
+def strip_block(text):
+    return re.sub(r"%s\n.*?%s\n" % (re.escape(BEGIN), re.escape(END)), "", text, flags=re.S)
+
+
+def boot_args(extra):
+    drop = {"quiet", "splash", "nomodeset", "ro", "rw"}
+    keep = [a for a in cmdline() if a not in drop and not a.startswith(("BOOT_IMAGE=", "initrd=",
+            "i915.vbt_firmware=", NAME + "=", "drm.debug=", "log_buf_len=", "video=", "systemd.unit="))]
+    return " ".join(["ro"] + keep + extra)
+
+
+def grub_entry(title, ident, args, initrd):
+    k = os.uname().release
+    uuid = run("grub-probe", "--target=fs_uuid", "/boot").strip()
+    rel = run("grub-mkrelpath", "/boot").strip().rstrip("/")
+    if re.search(r"[^A-Za-z0-9 ._:/=,@%+\-]", args):
+        raise Refuse("a kernel argument contains characters that are unsafe in a GRUB entry")
+    return ("menuentry '%s' --id %s {\n  insmod gzio\n  insmod part_gpt\n  insmod part_msdos\n"
+            "  insmod ext2\n  insmod xfs\n  search --no-floppy --fs-uuid --set=root %s\n"
+            "  linux %s/vmlinuz-%s %s\n  initrd %s/%s\n}\n"
+            % (title, ident, uuid, rel, k, args, rel, initrd))
+
+
+def arm_once(title, ident, args, initrd):
+    cfg = rd(P("/boot/grub/grub.cfg"))
+    if "custom.cfg" not in cfg or "next_entry" not in cfg:
+        raise Refuse("this GRUB configuration does not support one-time entries")
+    fs = run("grub-probe", "--target=fs", "/boot").strip()
+    if fs not in ("ext2", "xfs") or run("grub-probe", "--target=abstraction", "/boot").strip():
+        raise Refuse("GRUB cannot clear a one-time entry on this /boot (%s); automatic return "
+                     "would not be safe" % fs)
+    path = P("/boot/grub/custom.cfg")
+    old = rd(path) if os.path.exists(path) else ""
+    wr(path, strip_block(old) + BEGIN + "\n" + grub_entry(title, ident, args, initrd) + END + "\n")
+    install_service()
+    run("grub-reboot", ident)
+
+
+def disarm():
+    path = P("/boot/grub/custom.cfg")
+    if os.path.exists(path):
+        text = strip_block(rd(path))
+        wr(path, text) if text.strip() else rm(path)
+    if shutil.which("grub-editenv"):
+        run("grub-editenv", "/boot/grub/grubenv", "unset", "next_entry", check=False)
+    unit = P("/etc/systemd/system", NAME + ".service")
+    if os.path.exists(unit):
+        run("systemctl", "disable", NAME + ".service", check=False)
+        rm(unit)
+        run("systemctl", "daemon-reload", check=False)
+    rm(P("/usr/local/sbin", NAME + "-boot"))
+    rm(P("/boot", NAME + "-test-initrd.img"))
+
+
+def install_service():
+    wr(P("/usr/local/sbin", NAME + "-boot"), rd(os.path.realpath(__file__), "rb"), 0o755)
+    wr(P("/etc/systemd/system", NAME + ".service"),
+       "[Unit]\nDescription=One-time display diagnosis (%s)\nConditionKernelCommandLine=|%s=dump\n"
+       "ConditionKernelCommandLine=|%s=test\n[Service]\nType=simple\nExecStart=/usr/local/sbin/%s-boot "
+       "_boot\n[Install]\nWantedBy=multi-user.target\n" % (NAME, NAME, NAME, NAME))
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", NAME + ".service")
+
+
+HOOK = ("#!/bin/sh\n[ \"$1\" = prereqs ] && exit 0\nf=/lib/firmware/%s\n[ -s \"$f\" ] || exit 0\n"
+        "mkdir -p \"$DESTDIR/usr/lib/firmware/i915\"\ncp \"$f\" \"$DESTDIR/usr/lib/firmware/%s\"\n"
+        % (FW_REL, FW_REL))
+
+
+def install_fw(data):
+    wr(P("/lib/firmware", FW_REL), data)
+    wr(P("/etc/initramfs-tools/hooks", NAME), HOOK, 0o755)
+
+
+def in_initrd(img):
+    return ("firmware/" + FW_REL) in run("lsinitramfs", img)
+
+
+SAFE = """#!/bin/sh
+# Installed by %(n)s: fallback entry for the newest kernel, basic display mode.
+set -e
+k=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1)
+[ -n "$k" ] && [ -e "/boot/initrd.img-$k" ] || exit 0
+cat <<X
+menuentry 'Safe display (nomodeset)' --id %(n)s-safe {
+  insmod gzio
+  insmod part_gpt
+  insmod part_msdos
+  insmod ext2
+  insmod xfs
+  search --no-floppy --fs-uuid --set=root %(u)s
+  linux %(r)s/vmlinuz-$k %(a)s
+  initrd %(r)s/initrd.img-$k
+}
+X
+"""
+
+
+# --------------------------------------------------------------------- commands
+
+def cmd_check(_):
+    """Read-only; no root needed, but an existing dump is readable only by root."""
+    hw, sysb = hardware_problems(), system_problems()
+    for b in hw + sysb:
+        print("FAIL  " + b)
+    if not hw:
+        print("ok    Cherryview/Braswell graphics on a non-laptop chassis")
+    if not sysb:
+        print("ok    boot tools, init system and GRUB defaults")
+    try:
+        need_evidence()
+        print("ok    dump shows the ghost eDP fault")
+    except PermissionError:
+        print("todo  run as root to evaluate the dump")
+    except Refuse as e:
+        print("todo  " + str(e))
+        if os.path.exists(state("original.vbt")):
+            hw.append(str(e))               # a dump exists and does not show the fault
+    return 1 if hw or sysb else 0
+
+
+def cmd_patch(a):
+    d = rd(a.input, "rb")
+    if d.startswith(OPREGION_SIG):
+        d = vbt_from_opregion(d)
+    out = patch(d)
+    off, pin, port = find_ghost(d)
+    if os.path.lexists(a.output) and (os.path.islink(a.output) or not os.path.isfile(a.output)):
+        raise Refuse("output is not a regular file")
+    wr(os.path.abspath(a.output), out)
+    print("ghost eDP entry at offset %d (DDC pin %d, real HDMI on port %s)" % (off, pin, port))
+    print("input   sha256 %s\noutput  sha256 %s" % (sha(d), sha(out)))
+
+
+def cmd_dump(_):
+    need_root()
+    gate()
+    if os.path.exists(state("original.vbt")):
+        print("dump already exists; nothing to do (remove %s to redo it)" % state())
+        return 0
+    arm_once("VBT dump (one-time)", NAME + "-dump",
+             boot_args([NAME + "=dump", "video=HDMI-A-1:d", "systemd.unit=multi-user.target",
+                        "drm.debug=0x6", "log_buf_len=16M"]), "initrd.img-" + os.uname().release)
+    print("Armed. The next reboot copies the firmware table with a dark screen, then reboots "
+          "by itself (about 3 minutes).")
+
+
+def cmd_test(_):
+    need_root()
+    gate()
+    vbt, out = need_evidence()
+    wr(state("patched.vbt"), out)
+    rm(state("test-passed.json"))
+    install_fw(out)
+    img = P("/boot", NAME + "-test-initrd.img")
+    run("mkinitramfs", "-o", img, os.uname().release)
+    if not in_initrd(img):
+        raise Refuse("the test boot image does not contain the patched table")
+    arm_once("Patched VBT test (one-time)", NAME + "-test",
+             boot_args([NAME + "=test", OPT, "drm.debug=0x6", "log_buf_len=16M"]),
+             NAME + "-test-initrd.img")
+    print("Armed. After the next reboot run 'sudo %s confirm' within 5 minutes if the picture "
+          "works; otherwise the machine returns to the old setup." % sys.argv[0])
+
+
+def cmd_confirm(_):
+    need_root()
+    if NAME + "=test" not in cmdline() or OPT not in cmdline():
+        raise Refuse("this is not the test boot")
+    patched = rd(state("patched.vbt"), "rb")
+    if rd(P("/lib/firmware", FW_REL), "rb") != patched:
+        raise Refuse("the installed table is not the one under test")
+    log = run("dmesg")
+    if "Found valid VBT firmware" not in log:
+        raise Refuse("the driver did not load the patched table")
+    if re.search(r"flip_done timed out|port ready: got", log):
+        raise Refuse("the driver reported display errors")
+    drm, ok = P("/sys/class/drm"), []
+    for c in sorted(os.listdir(drm)):
+        if "-HDMI-" in c and rd(os.path.join(drm, c, "status")).strip() == "connected" \
+                and rd(os.path.join(drm, c, "enabled")).strip() == "enabled":
+            ok.append(c)
+    if not ok:
+        raise Refuse("no HDMI output is connected and enabled")
+    wr(state("test-passed.json"), json.dumps({"sha256": sha(patched), "outputs": ok,
+                                              "kernel": os.uname().release}, sort_keys=True) + "\n")
+    wr(P("/run", NAME + ".confirmed"), "ok\n")
+    print("Confirmed (%s). This session stays; run 'apply' to make it permanent." % ", ".join(ok))
+
+
+def cmd_apply(_):
+    need_root()
+    gate()
+    vbt, out = need_evidence()
+    try:
+        passed = json.loads(rd(state("test-passed.json")))
+    except OSError:
+        raise Refuse("no successful test recorded: run 'test', reboot, 'confirm' first")
+    if passed.get("sha256") != sha(out):
+        raise Refuse("the recorded test is for a different table")
+    grub = P("/etc/default/grub")
+    text = rd(grub)
+    args = default_args(text)
+    new = [a for a in args if a != "nomodeset" and a != OPT] + [OPT]
+    if not os.path.exists(state("before.json")):
+        wr(state("before.json"), json.dumps({"nomodeset": "nomodeset" in args}) + "\n")
+    install_fw(out)
+    run("update-initramfs", "-u", "-k", "all")
+    imgs = sorted(P("/boot", f) for f in os.listdir(P("/boot")) if f.startswith("initrd.img-")
+                  and not f.endswith((".bak", ".old", ".dpkg-bak")))
+    bad = [i for i in imgs if not in_initrd(i)]
+    if bad or not imgs:
+        raise Refuse("boot image lacks the table: %s; GRUB was not changed" % (bad or "none found"))
+    uuid = run("grub-probe", "--target=fs_uuid", "/boot").strip()
+    rel = run("grub-mkrelpath", "/boot").strip().rstrip("/")
+    base = boot_args(["nomodeset"])
+    if re.search(r"[^A-Za-z0-9 ._:/=,@%+\-]", base):
+        raise Refuse("a kernel argument is unsafe in a GRUB entry; GRUB was not changed")
+    wr(P("/etc/grub.d/42_" + NAME), SAFE % {"n": NAME, "u": uuid, "r": rel, "a": base}, 0o755)
+    if new != args:
+        wr(grub, set_args(text, new))
+    disarm()
+    run("update-grub")
+    print("Applied. Reboot normally to use it. Fallback GRUB entry: 'Safe display (nomodeset)'.")
+
+
+def cmd_undo(_):
+    need_root()
+    disarm()
+    grub = P("/etc/default/grub")
+    text = rd(grub)
+    args = default_args(text)
+    new = [a for a in args if a != OPT]
+    try:
+        had = json.loads(rd(state("before.json")))["nomodeset"]
+    except (OSError, ValueError, KeyError):
+        had = False
+    if had and OPT in args and "nomodeset" not in new:
+        new.append("nomodeset")
+    if new != args:
+        wr(grub, set_args(text, new))
+    for f in (P("/lib/firmware", FW_REL), P("/etc/initramfs-tools/hooks", NAME),
+              P("/etc/grub.d/42_" + NAME), state("before.json"), state("test-passed.json"),
+              state("patched.vbt")):
+        rm(f)
+    run("update-initramfs", "-u", "-k", "all")
+    run("update-grub")
+    print("Undone. The dump in %s is kept." % state())
+
+
+def cmd_status(_):
+    for label, path in (("dump", state("original.vbt")), ("test passed", state("test-passed.json")),
+                        ("table installed", P("/lib/firmware", FW_REL))):
+        print("%-16s %s" % (label, "yes" if os.path.exists(path) else "no"))
+    print("%-16s %s" % ("active now", "yes" if OPT in cmdline() else "no"))
+    for a in other_override(cmdline()):
+        print("%-16s %s" % ("other override", a))
+
+
+def cmd__boot(_):
+    """Runs from the systemd unit, only on one-time boots."""
+    mode = next((a.split("=", 1)[1] for a in cmdline() if a.startswith(NAME + "=")), "")
+
+    def reboot():
+        os.sync()
+        # --force: a stalled display driver must not be able to block the return
+        subprocess.Popen(["sh", "-c", "sleep 60; echo b > /proc/sysrq-trigger"], start_new_session=True)
+        subprocess.call(["systemctl", "reboot", "--force"])
+
+    if mode == "dump":
+        try:
+            src = None
+            for _i in range(60):
+                base = P("/sys/kernel/debug/dri")
+                src = next((os.path.join(base, d, "i915_opregion") for d in sorted(os.listdir(base))
+                            if os.path.exists(os.path.join(base, d, "i915_opregion"))), None) \
+                    if os.path.isdir(base) else None
+                if src:
+                    break
+                time.sleep(1)
+            time.sleep(3)
+            vbt = vbt_from_opregion(rd(src, "rb")) if src else None
+            os.makedirs(state(), mode=0o700, exist_ok=True)
+            wr(state("dump-dmesg.txt"), run("dmesg"), 0o600)
+            if vbt:
+                wr(state("original.vbt"), vbt, 0o600)
+        finally:
+            reboot()
+    elif mode == "test":
+        for _i in range(300):
+            if os.path.exists(P("/run", NAME + ".confirmed")):
+                return 0
+            time.sleep(1)
+        reboot()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog=NAME, description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for c, h in (("check", "read-only: is this machine affected?"),
+                 ("status", "show progress"), ("dump", "arm a one-time boot that copies the VBT"),
+                 ("test", "arm a one-time boot with the patched VBT"),
+                 ("confirm", "run during the test boot if the picture works"),
+                 ("apply", "make a confirmed fix permanent"), ("undo", "remove everything")):
+        sub.add_parser(c, help=h)
+    p = sub.add_parser("patch", help="offline: patch a VBT or OpRegion file")
+    p.add_argument("input")
+    p.add_argument("output")
+    sub.add_parser("_boot")
+    a = ap.parse_args(argv)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    try:
+        return globals()["cmd_" + a.cmd](a) or 0
+    except Refuse as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 1
+    except OSError as e:
+        print("ERROR: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
