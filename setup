@@ -3,6 +3,7 @@
 
   ./setup check              read-only, no root needed (root gives fuller answers)
   sudo ./setup apply FIX...  only acts on fixes whose check says "needed"
+  sudo ./setup apply all     every fix whose check says "needed"
   sudo ./setup undo FIX...   only reverts what this tool recorded doing
   ./setup report             read-only health summary
 
@@ -35,7 +36,7 @@ def main():
     sub.add_parser("check")
     sub.add_parser("report")
     for c in ("apply", "undo"):
-        sub.add_parser(c).add_argument("fix", nargs="+", choices=sorted(FIXES))
+        sub.add_parser(c).add_argument("fix", nargs="+", choices=sorted(FIXES) + (["all"] if c == "apply" else []))
     a = ap.parse_args()
     if a.cmd == "report":
         common.report()
@@ -52,7 +53,7 @@ def main():
         print("REFUSED: run as root (sudo)", file=sys.stderr)
         return 1
     rc = 0
-    for n in a.fix:
+    for n in list(FIXES) if "all" in a.fix else a.fix:
         f = FIXES[n]
         try:
             if a.cmd == "apply":

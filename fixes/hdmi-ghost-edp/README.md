@@ -9,7 +9,7 @@ MX Linux 25.3 (Debian 13), kernel 6.12.118, GRUB, initramfs-tools.
 > **Status.** On that PC the patched table has run through normal reboots at 1080p60 with acceleration and HDMI
 > audio, installed with earlier one-off scripts. This tool's `patch` output is byte-identical to that table, and
 > the parser, checks and GRUB text editing have unit tests. The tool's own `dump`, `test`, `confirm`, `apply` and
-> `undo` steps **have not yet been run end to end on hardware**. Keep a live USB at hand. Reports welcome.
+> `undo` and `restore` steps **have not yet been run end to end on hardware**. Keep a live USB at hand. Reports welcome.
 
 ## The fault
 
@@ -37,6 +37,12 @@ sudo ./braswell-hdmi-fix test      # then: reboot
 sudo ./braswell-hdmi-fix confirm   # within 5 minutes of the test boot, only if you see a picture
 sudo ./braswell-hdmi-fix apply     # then: reboot
 sudo ./braswell-hdmi-fix undo      # back to the previous setup at any time
+```
+
+After a reinstall, with a saved copy of a table already proven on this exact BIOS, one step replaces all of the above:
+
+```
+sudo ./braswell-hdmi-fix restore FILE   # refuses any other file or BIOS; then: reboot
 ```
 
 Leave the GRUB menu alone: each one-time entry is used once. If a screen stays dark for 14 minutes, hold the power

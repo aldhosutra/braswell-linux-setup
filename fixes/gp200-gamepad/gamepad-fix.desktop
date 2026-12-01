@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fix Gamepad
+Comment=Reconnect or re-pair the Bluetooth gamepad
+Exec=sh -c "/usr/local/bin/gamepad-fix; echo; echo Press Enter to close; read x"
+Icon=input-gaming
+Terminal=true
+Categories=System;

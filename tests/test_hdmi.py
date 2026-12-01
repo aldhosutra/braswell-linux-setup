@@ -144,5 +144,32 @@ class Hardware(unittest.TestCase):
         self.assertEqual(self.machine(edp="disconnected"), [])
 
 
+class Restore(unittest.TestCase):
+    def go(self, data, bios=("V", "D")):
+        root = tempfile.mkdtemp()
+        os.makedirs(root + "/sys/class/dmi/id")
+        for n, v in zip(("bios_version", "bios_date"), bios):
+            with open(root + "/sys/class/dmi/id/" + n, "w") as f:
+                f.write(v + "\n")
+        with open(root + "/t.bin", "wb") as f:
+            f.write(data)
+        done, keep = [], {k: getattr(fix, k) for k in ("ROOT", "PROVEN", "need_root", "gate", "make_permanent")}
+        try:
+            fix.ROOT, fix.PROVEN = root, {fix.sha(b"good"): ("V", "D")}
+            fix.need_root = fix.gate = lambda: None
+            fix.make_permanent = done.append
+            fix.cmd_restore(type("A", (), {"input": root + "/t.bin"}))
+        finally:
+            for k, v in keep.items():
+                setattr(fix, k, v)
+        return done
+
+    def test_only_the_proven_table_on_its_bios(self):
+        self.assertEqual(self.go(b"good"), [b"good"])
+        for data, bios in ((b"other", ("V", "D")), (b"good", ("V2", "D")), (b"good", ("V", "D2"))):
+            with self.assertRaises(fix.Refuse):
+                self.go(data, bios)
+
+
 if __name__ == "__main__":
     unittest.main()

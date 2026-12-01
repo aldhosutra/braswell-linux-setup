@@ -6,19 +6,22 @@ Read README.md first. This repository contains independent fixes; each one decid
 
 - **Never bypass a refusal.** Do not edit checks, constants, records or state files to make a machine pass. If
   something refuses, report the reason and stop.
-- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`, and every reboot. Never reboot without a yes.
+- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`/`restore`, gamepad `install`, and every reboot. Never reboot without a yes.
 - The HDMI fix can black out a device with a real built-in screen. Say that the screen may be dark and that unsaved
   work will be lost. Only the user can see the picture; never run `confirm` on a guess.
 - Never ask for a password. Use `pkexec` (desktop pop-up) or have the user run the `sudo` command.
 - A reboot ends your session. Record progress first and tell the user how to come back.
 - Do not upload dumped tables, logs, disk IDs or network details.
-- Go by `check`, not by PC model or CPU. `tested/` is a record, never a reason to act.
+- Go by `check`, not by PC model or CPU. `tested/` is a record, never a reason to act. One exception:
+  HDMI `restore` accepts a saved table only if its hash and the BIOS are the proven ones. Never add to `PROVEN`
+  without a hardware test.
 
 ## Setting up a machine
 
 1. Let pending updates finish first. If the kernel was updated, reboot before starting.
 2. `./setup report` and `./setup check`. Explain each result to the user.
 3. With consent, `sudo ./setup apply` the fixes marked `needed`. `unused-broadcom-wl` takes effect after a reboot.
+   For a reinstall, follow `docs/fresh-install.md`.
 4. If `hdmi-ghost-edp` is `manual` and the symptoms match, follow the HDMI procedure below.
 5. After rebooting, run `./setup check` and `report` again, and have the user test sound, Wi-Fi, Bluetooth pairing,
    suspend and a video. Do not call anything working that was not tested.
@@ -38,5 +41,5 @@ Read README.md first. This repository contains independent fixes; each one decid
 
 Standard library only. A new fix is `fixes/<name>/fix.py` with `check()`, `apply()` and `undo()`; detect the fault or
 component, refuse when unsure, record what you change, and add tests. The HDMI `patch()` must stay a pure function.
-Never commit vendor tables. Widen a check only with hardware evidence. Keep "tested" claims honest. Run
+Never commit vendor tables or Bluetooth addresses. Widen a check only with hardware evidence. Keep "tested" claims honest. Run
 `python3 -m unittest discover tests`. `CLAUDE.md` is a symlink to this file.

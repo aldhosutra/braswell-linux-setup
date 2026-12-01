@@ -16,6 +16,10 @@ c = load("fixes/common.py", "common")
 wl = load("fixes/unused-broadcom-wl/fix.py", "fwl")
 smart = load("fixes/smart-without-drives/fix.py", "fsmart")
 clock = load("fixes/clock-utc/fix.py", "fclock")
+bar = load("fixes/wifi-bar-unassigned/fix.py", "fbar")
+ps = load("fixes/wifi-power-save/fix.py", "fps")
+sd = load("fixes/steam-sd-mount/fix.py", "fsd")
+pad = load("fixes/gp200-gamepad/fix.py", "fpad")
 hdmi = load("fixes/hdmi-ghost-edp/fix.py", "fhdmi")
 
 
@@ -167,6 +171,130 @@ class Hdmi(Base):
         self.assertEqual(self.st(hdmi), "not-needed")
         with self.assertRaises(c.Refuse):
             hdmi.apply()
+
+
+class WifiBar(Base):
+    def box(self, bridge="0x2280"):
+        self.dev("h", "0x060000", "0x8086", bridge)
+        self.dev("w", "0x028000", "0x10ec", "0xc821")          # no driver: the faulty state
+
+    def test_cycle(self):
+        self.box()
+        self.assertEqual(self.st(bar), "needed")
+        bar.apply()
+        self.replies["systemctl is-enabled"] = "enabled\n"
+        self.assertEqual(self.st(bar), "not-needed")
+        self.assertTrue(os.access(c.P("/usr/local/bin/wifi-fix"), os.X_OK))
+        self.assertTrue(bar.undo())
+        self.assertFalse(os.path.exists(c.P("/usr/local/bin/wifi-fix")))
+        self.assertFalse(bar.undo())
+
+    def test_other_hardware_and_foreign_file(self):
+        self.assertEqual(self.st(bar), "not-needed")
+        self.box(bridge="0x1234")
+        self.assertEqual(self.st(bar), "not-needed")
+        self.dev("h", "0x060000", "0x8086", "0x2280")
+        self.w("/usr/local/bin/wifi-fix", "mine")
+        self.assertEqual(self.st(bar), "refused")
+
+    def test_forged_record(self):
+        c.record("wifi-bar-unassigned", {"files": ["/etc/passwd"]})
+        with self.assertRaises(c.Refuse):
+            bar.undo()
+
+    def test_undo_keeps_files_it_did_not_create(self):
+        self.box()
+        self.w("/usr/local/bin/wifi-fix", bar.ours("wifi-fix"))
+        bar.apply()
+        bar.undo()
+        self.assertTrue(os.path.exists(c.P("/usr/local/bin/wifi-fix")))
+
+
+class PowerSave(Base):
+    def test_cycle(self):
+        self.dev("w", "0x028000", "0x10ec", "0xc821", "rtw_8821ce")
+        self.assertEqual(self.st(ps), "not-needed")
+        self.w("/etc/NetworkManager/conf.d/x.conf", "[device]\n")
+        self.assertEqual(self.st(ps), "needed")
+        ps.apply()
+        self.assertEqual(self.st(ps), "not-needed")
+        self.assertTrue(ps.undo())
+        self.w("/etc/NetworkManager/conf.d/x.conf", "[connection]\nwifi.powersave=3\n")
+        self.assertEqual(self.st(ps), "refused")
+
+
+class SteamSd(Base):
+    def box(self, *parts):
+        self.w("/etc/fstab", "UUID=a / ext4 noatime 1 1")
+        self.replies["lsblk"] = "".join('LABEL="%s" FSTYPE="%s"\n' % p for p in parts)
+
+    def test_cycle_restores_fstab(self):
+        self.box(("root", "ext4"), ("SteamSD", "ext4"))
+        self.assertEqual(self.st(sd), "needed")
+        sd.apply()
+        self.assertEqual(self.st(sd), "not-needed")
+        self.assertEqual(c.rd("/etc/fstab"), "UUID=a / ext4 noatime 1 1\n" + sd.LINE + "\n")
+        self.assertTrue(sd.undo())
+        self.assertEqual(c.rd("/etc/fstab"), "UUID=a / ext4 noatime 1 1\n")
+
+    def test_others(self):
+        self.box(("root", "ext4"))
+        self.assertEqual(self.st(sd), "not-needed")
+        self.box(("SteamSD", "exfat"))
+        self.assertEqual(self.st(sd), "refused")
+        self.box(("SteamSD", "ext4"), ("SteamSD", "ext4"))
+        self.assertEqual(self.st(sd), "refused")
+
+
+class Pad(Base):
+    MAC = "AA:BB:CC:DD:EE:FF"
+
+    def tool(self):
+        import importlib.machinery
+        path = os.path.join(TOP, "fixes/gp200-gamepad/gp200-setup")
+        l = importlib.machinery.SourceFileLoader("gp200", path)
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("gp200", l))
+        l.exec_module(m)
+        self.addCleanup(sys.modules.__setitem__, "common", c)
+        m.c = c
+        return m
+
+    def test_never_automatic(self):
+        self.assertEqual(self.st(pad), "not-needed")
+        self.w("/sys/class/bluetooth/hci0/x")
+        self.assertEqual(self.st(pad), "manual")
+        with self.assertRaises(c.Refuse):
+            pad.apply()
+
+    def test_install_and_undo(self):
+        t = self.tool()
+        self.replies.update({"dkms status": "hid-xpadneo/v0.10.5, 6.12, x86_64: installed\n",
+                             "timeout 15 bluetoothctl devices": "Device %s Pad\n" % self.MAC,
+                             "timeout 15 bluetoothctl info": "Modalias: " + t.MODALIAS})
+        t.install()
+        self.assertIn(self.MAC.lower() + "+7", c.rd("/etc/modprobe.d/xpadneo-local.conf"))
+        self.assertEqual(c.rd("/etc/gamepad-fix.conf"), "MAC=%s\n" % self.MAC)
+        self.assertFalse([x for x in self.calls if x.startswith("git")])
+        t.undo()
+        self.assertFalse(os.path.exists(c.P("/etc/gamepad-fix.conf")))
+
+    def test_refusals(self):
+        t = self.tool()
+        for mac in (None, "nonsense", self.MAC + "\n"):
+            with self.assertRaises(c.Refuse):
+                t.install(mac)
+        self.w("/etc/modprobe.d/xbox_bt.conf", "mine")
+        with self.assertRaises(c.Refuse):
+            t.install(self.MAC)
+        self.assertEqual(c.rd("/etc/modprobe.d/xbox_bt.conf"), "mine")
+
+    def test_moved_tag_is_not_built(self):
+        t = self.tool()
+        self.w("/lib/modules/%s/build/x" % os.uname().release)
+        self.replies.update({"sh -c": "/usr/bin/x\n", "git -C": "deadbeef\n"})
+        with self.assertRaises(c.Refuse):
+            t.install(self.MAC)
+        self.assertFalse(os.path.exists(c.P("/etc/gamepad-fix.conf")))
 
 
 if __name__ == "__main__":

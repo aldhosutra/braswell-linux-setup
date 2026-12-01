@@ -1,0 +1,12 @@
+[Unit]
+Description=Give the RTL8821CE Wi-Fi card its PCI addresses if the BIOS did not
+After=systemd-modules-load.service systemd-udev-trigger.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wifi-fix --boot
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

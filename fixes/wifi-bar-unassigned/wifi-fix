@@ -1,0 +1,125 @@
+#!/bin/sh
+# wifi-fix - bring back the RTL8821CE Wi-Fi card on the ERVPES B20E.
+#
+# On some boots the BIOS gives the card no PCI addresses, so rtw_8821ce fails
+# with error -12. Removing and rescanning the card lets Linux assign them.
+#
+#   wifi-fix            fix Wi-Fi if it is broken (asks for your password)
+#   wifi-fix --force    reset the card even if it looks healthy
+#   wifi-fix --status   only show the state, change nothing
+#   wifi-fix --boot     used by wifi-fix.service: acts only on the BIOS fault
+
+ID_VENDOR=0x10ec
+ID_DEVICE=0xc821
+DRIVER=rtw88_8821ce
+PCI=${WIFI_FIX_PCI:-/sys/bus/pci}      # overridable for testing
+
+mode=${1:-fix}
+say() { echo "wifi-fix: $*"; }
+
+find_card() {
+    for d in "$PCI"/devices/*; do
+        [ "$(cat "$d/vendor" 2>/dev/null)" = "$ID_VENDOR" ] || continue
+        [ "$(cat "$d/device" 2>/dev/null)" = "$ID_DEVICE" ] || continue
+        echo "$d"; return 0
+    done
+    return 1
+}
+
+# True when BAR 2 (registers; line 3 of "resource") has a real address.
+has_address() {
+    start=$(sed -n 3p "$1/resource" 2>/dev/null | cut -d' ' -f1)
+    case $start in ''|0x0000000000000000) return 1 ;; esac
+    return 0
+}
+
+netdev() { ls "$1/net" 2>/dev/null | head -n 1; }
+
+healthy() {
+    card=$(find_card) && has_address "$card" && [ -n "$(netdev "$card")" ]
+}
+
+status() {
+    if card=$(find_card); then
+        say "card: ${card##*/}"
+        if has_address "$card"; then say "PCI address: assigned"
+        else say "PCI address: MISSING (the BIOS fault)"; fi
+        if [ -e "$card/driver" ]; then say "driver: $(basename "$(readlink -f "$card/driver")")"
+        else say "driver: NOT BOUND"; fi
+        n=$(netdev "$card"); say "interface: ${n:-NONE}"
+    else
+        say "card: NOT FOUND on the PCI bus"
+    fi
+}
+
+wait_until() {   # wait_until SECONDS COMMAND...
+    n=$1; shift
+    while [ "$n" -gt 0 ]; do
+        "$@" && return 0
+        sleep 1; n=$((n - 1))
+    done
+    "$@"
+}
+
+addressed() { card=$(find_card) && has_address "$card"; }
+
+reset_card() {
+    if card=$(find_card); then
+        say "resetting ${card##*/}"
+        echo 1 > "$card/remove"; sleep 1
+    fi
+    echo 1 > "$PCI/rescan"
+    wait_until 5 addressed
+}
+
+# Fallback: also re-create the bridge, so that its address window is redone.
+reset_bridge() {
+    card=$(find_card) || return 1
+    bridge=$(dirname "$(readlink -f "$card")")
+    case $(cat "$bridge/class" 2>/dev/null) in 0x0604*) ;; *) return 1 ;; esac
+    # Never remove a bridge that carries anything besides the Wi-Fi card.
+    count=0
+    for d in "$bridge"/0000:*; do
+        [ -e "$d/vendor" ] && count=$((count + 1))
+    done
+    [ "$count" -eq 1 ] || { say "bridge is shared, leaving it alone"; return 1; }
+    say "resetting bridge ${bridge##*/}"
+    echo 1 > "$bridge/remove"; sleep 1
+    echo 1 > "$PCI/rescan"
+    wait_until 5 addressed
+}
+
+[ "$mode" = "--status" ] && { status; exit 0; }
+case $mode in fix|--force|--boot) ;; *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;; esac
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec pkexec "$(readlink -f "$0")" "$@"
+fi
+
+if [ "$mode" = "--boot" ]; then
+    if addressed; then say "card has its PCI address, nothing to do"; exit 0; fi
+    say "BIOS fault detected"
+    reset_card || reset_bridge || { status; exit 1; }
+    modprobe "$DRIVER"
+    wait_until 15 healthy; rc=$?
+    status; exit $rc
+fi
+
+status
+rfkill unblock wifi 2>/dev/null
+nmcli radio wifi on 2>/dev/null
+
+if [ "$mode" = "fix" ] && healthy; then
+    say "card is healthy, no reset needed (use --force to reset it anyway)"
+    exit 0
+fi
+
+modprobe -r "$DRIVER" 2>/dev/null
+reset_card || reset_bridge
+modprobe "$DRIVER"
+if wait_until 15 healthy; then
+    say "FIXED - Wi-Fi reconnects by itself in a few seconds"; status; exit 0
+fi
+status
+say "FAILED - shut down, unplug the power for 30 seconds, then boot again"
+exit 1

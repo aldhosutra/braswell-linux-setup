@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fix Wi-Fi
+Comment=Reset the Wi-Fi card if it disappeared
+Exec=sh -c "/usr/local/bin/wifi-fix; echo; echo Press Enter to close; read x"
+Icon=network-wireless
+Terminal=true
+Categories=System;

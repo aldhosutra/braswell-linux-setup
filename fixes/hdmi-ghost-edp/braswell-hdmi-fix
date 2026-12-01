@@ -17,6 +17,8 @@ BDB_VERSION, CHILD_SIZE = 194, 33                           # only layout valida
 OPREGION_SIG, OPREGION_VBT = b"IntelGraphicsMem", 0x400
 DVO_HDMI = {1: "B", 2: "C", 3: "D"}
 DVO_DPB = 7
+# Patched tables already proven on hardware: sha256 -> (bios_version, bios_date). Only these may be restored.
+PROVEN = {"e4c92f4b9bd6d15376a46820e3a3c02653e8d700e20cd5fa8290634312d0cb15": ("BSW_0128_0103", "10/17/2024")}
 ROOT = "/"                                                  # overridden by the tests
 
 
@@ -459,6 +461,23 @@ def cmd_apply(_):
         raise Refuse("no successful test recorded: run 'test', reboot, 'confirm' first")
     if passed.get("sha256") != sha(out):
         raise Refuse("the recorded test is for a different table")
+    make_permanent(out)
+
+
+def cmd_restore(a):
+    """Reinstall shortcut: put back a saved table that is byte-identical to a proven one for this exact BIOS."""
+    need_root()
+    gate()
+    out = rd(a.input, "rb")
+    if sha(out) not in PROVEN:
+        raise Refuse("this is not a table proven on hardware; use dump, test, confirm, apply")
+    bios = tuple(rd(P("/sys/class/dmi/id", f)).strip() for f in ("bios_version", "bios_date"))
+    if bios != PROVEN[sha(out)]:
+        raise Refuse("the table is for BIOS %s, this is %s" % (PROVEN[sha(out)], bios))
+    make_permanent(out)
+
+
+def make_permanent(out):
     grub = P("/etc/default/grub")
     text = rd(grub)
     args = default_args(text)
@@ -567,6 +586,8 @@ def main(argv=None):
     p = sub.add_parser("patch", help="offline: patch a VBT or OpRegion file")
     p.add_argument("input")
     p.add_argument("output")
+    p = sub.add_parser("restore", help="after a reinstall: put back a saved, already proven table")
+    p.add_argument("input")
     sub.add_parser("_boot")
     a = ap.parse_args(argv)
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"

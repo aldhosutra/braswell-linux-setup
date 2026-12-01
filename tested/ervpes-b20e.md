@@ -12,6 +12,11 @@ TV connected by HDMI. Tested 2026-12-01 on MX Linux 25.3 Xfce (Debian 13), syste
 | Kernel warning (`warn_thunk`, module `wl`) at every boot | Distro's Broadcom driver loading without Broadcom hardware | Warning gone after reboot, Wi-Fi unaffected |
 | `smartmontools` failed at boot | eMMC has no SMART | No failed units |
 | Hardware clock in local time | Install setting | UTC, still synchronized after reboot |
+| Wi-Fi missing after some boots, `rtw_8821ce` error -12 | BIOS left the card's PCI addresses unset | Remove/rescan brought it back live; boot service installed, not yet seen on a real bad boot |
+| `rtw_8821ce` LPS errors, about 187 per minute | Wi-Fi power saving | About 67 per minute with it off |
+| NYK GP200 pad ignored | Not bonded; needed xpadneo with quirk 7 | Buttons right, rumble works and stops, Steam works |
+| Steam "Disk Write Error" | exFAT SD card has no symlinks | ext4 `SteamSD`: symlink test passed |
+| Proton games exit at launch | GPU has Vulkan 1.2, DXVK needs 1.3 | wined3d, see [docs/steam.md](../docs/steam.md) |
 
 ## How the display fault was found
 
@@ -32,5 +37,5 @@ TV connected by HDMI. Tested 2026-12-01 on MX Linux 25.3 Xfce (Debian 13), syste
 
 ## Not tested
 
-Bluetooth pairing (a scan worked), suspend, Ethernet, a kernel update after the fix, and this repository's
-`apply`/`undo` and HDMI reboot steps: the fixes here were first made by hand.
+Suspend, Ethernet, a kernel update after the fix, and this repository's
+`apply`/`undo`, `gp200-setup`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.

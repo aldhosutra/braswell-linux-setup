@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -I
+"""gamepad-fix - bring back the NYK GP200 Bluetooth gamepad.
+
+  gamepad-fix            test the pad; reconnect it, or re-pair it if needed
+  gamepad-fix --repair   skip the test and go straight to re-pairing
+  gamepad-fix --status   only show the state, change nothing
+
+Needs no password. "Connected" is not enough: the pad only works when it is
+bonded and the xpadneo driver has given it a joystick device.
+"""
+import glob, os, re, select, struct, subprocess, sys, time
+
+CONF = os.environ.get("GAMEPAD_FIX_CONF", "/etc/gamepad-fix.conf")   # "MAC=..", written by gp200-setup
+SYS = os.environ.get("GAMEPAD_FIX_SYS", "/sys")     # overridable for testing
+
+
+def read_mac():
+    try:
+        with open(CONF) as f:
+            m = re.search(r"^MAC=((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$", f.read(), re.M)
+    except OSError:
+        m = None
+    return m.group(1) if m else None
+
+
+MAC = read_mac()
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def ask(text):
+    try:
+        input(f"\n>>> {text}\n    Then press Enter (Ctrl+C to stop). ")
+    except (EOFError, KeyboardInterrupt):
+        say("\nStopped.")
+        sys.exit(1)
+
+
+def info():
+    out = subprocess.run(["bluetoothctl", "info", MAC], capture_output=True,
+                         text=True, timeout=15).stdout
+    return dict(re.findall(r"^\s*(Paired|Bonded|Trusted|Connected): (yes|no)", out, re.M))
+
+
+def hid():
+    """Return (driver, joystick device) of the pad; None for whatever is missing."""
+    for d in glob.glob(f"{SYS}/bus/hid/devices/*"):
+        try:
+            with open(d + "/uevent") as f:
+                ue = dict(l.split("=", 1) for l in f.read().splitlines() if "=" in l)
+        except OSError:
+            continue
+        if ue.get("HID_UNIQ", "").upper() == MAC:
+            js = glob.glob(d + "/input/input*/js*")
+            return ue.get("DRIVER"), ("/dev/input/" + os.path.basename(js[0]) if js else None)
+    return None, None
+
+
+def ready():
+    driver, js = hid()
+    return driver == "xpadneo" and js is not None
+
+
+def status():
+    i, (driver, js) = info(), hid()
+    for k in ("Paired", "Bonded", "Trusted", "Connected"):
+        say(f"  {k + ':':<12}{i.get(k, 'unknown to Bluetooth')}")
+    say(f"  {'Driver:':<12}{driver or 'MISSING'}")
+    say(f"  {'Joystick:':<12}{js or 'MISSING'}")
+
+
+def wait(check, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(1)
+    return check()
+
+
+def responds(seconds=15):
+    """True when the pad really sends input (a frozen link sends nothing)."""
+    js = hid()[1]
+    if not js:
+        return False
+    say(f"\n>>> Press some buttons on the gamepad now ({seconds} seconds)...")
+    try:
+        fd = os.open(js, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    end = time.monotonic() + seconds
+    try:
+        while (left := end - time.monotonic()) > 0:
+            if select.select([fd], [], [], left)[0]:
+                data = os.read(fd, 8)
+                # bit 0x80 marks the initial state, not real input; type 1 = button
+                if len(data) == 8 and struct.unpack("IhBB", data)[2] == 1:
+                    return True
+    except OSError:
+        pass                                        # the pad vanished
+    finally:
+        os.close(fd)
+    return False
+
+
+def finish():
+    if not ready():
+        return False
+    if responds():
+        say("\nOK - the gamepad works. If the game ignores it, restart the game.")
+        return True
+    say("No button press arrived.")
+    return False
+
+
+def reconnect():
+    ask("Turn the gamepad OFF, wait 5 seconds, then turn it ON normally\n"
+        "    in Xbox mode (NOT pairing mode). Do not click Connect in Blueman.")
+    say("Waiting for it, up to 60 seconds...")
+    return wait(ready, 60) and finish()
+
+
+def repair():
+    ask("Re-pairing: this forgets the old pairing. Put the gamepad in\n"
+        "    Xbox PAIRING mode.")
+    if not pair():
+        return False
+    say("Paired and bonded. Waiting for the driver, up to 35 seconds...")
+    if wait(ready, 35):
+        return finish()
+    return reconnect()
+
+
+def pair():
+    p = subprocess.Popen(["bluetoothctl", "--agent", "KeyboardDisplay"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
+    os.set_blocking(p.stdout.fileno(), False)
+    log = ""
+
+    def send(cmd):
+        p.stdin.write((cmd + "\n").encode())
+        p.stdin.flush()
+
+    def until(pattern, seconds):
+        """Read new output until the pattern shows up; confirm passkeys."""
+        nonlocal log
+        seen, answered = "", False
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            if not select.select([p.stdout], [], [], left)[0]:
+                break
+            data = p.stdout.read()
+            if not data:
+                break
+            data = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", data.decode(errors="replace"))
+            seen += data
+            log += data
+            if not answered and re.search(r"Confirm passkey|\(yes/no\)", seen):
+                send("yes")
+                answered = True
+            if m := re.search(pattern, seen):
+                return m.group(0)
+        return None
+
+    try:
+        until(r"Agent registered", 5)
+        send("pairable on")
+        send("default-agent")
+        until(r"Default agent request", 5)
+        send(f"remove {MAC}")
+        until(r"Device has been removed|not available", 5)
+        send("scan on")
+        say("Searching, up to 45 seconds...")
+        if not until(rf"NEW\S* Device {MAC}", 45):
+            say("Not found. Is the gamepad charged and in pairing mode?")
+            return False
+        send(f"pair {MAC}")
+        if until(r"Pairing successful|Failed to pair[^\n]*|not available", 40) != "Pairing successful":
+            say("Pairing failed.")
+            return False
+        send(f"trust {MAC}")
+        until(r"trust succeeded", 5)
+        send("scan off")
+        time.sleep(1)
+    except BrokenPipeError:
+        say("bluetoothctl stopped unexpectedly. Is Bluetooth on?")
+        return False
+    finally:
+        try:
+            send("quit")
+            p.stdin.close()
+            p.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            p.kill()
+    if info().get("Bonded") != "yes":
+        say("Paired, but NOT bonded; Linux would reject its input.")
+        return False
+    return True
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--repair"], ["--status"]):
+        say(__doc__.strip())
+        return 2
+    if not MAC:
+        say(f"No gamepad address in {CONF}. Run gp200-setup first.")
+        return 2
+    say("Gamepad state:")
+    status()
+    if args == ["--status"]:
+        return 0
+    if not args:
+        if ready() and finish():
+            return 0
+        if info().get("Bonded") == "yes" and reconnect():
+            return 0
+    for _ in range(2):
+        if repair():
+            return 0
+    say("\nNOT FIXED. Charge the gamepad, turn Bluetooth off and on, and try again.\nState now:")
+    status()
+    return 1
+
+
+try:
+    sys.exit(main())
+except KeyboardInterrupt:
+    say("\nStopped.")
+    sys.exit(1)

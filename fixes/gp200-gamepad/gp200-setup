@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+"""gp200-setup: install the Linux side of a NYK Rogue GP200 gamepad in Bluetooth Xbox mode.
+
+  sudo ./gp200-setup install [MAC]   MAC is found by itself if exactly one matching pad is known to Bluetooth
+  sudo ./gp200-setup undo            removes the settings and gamepad-fix; the xpadneo driver stays
+
+Exit codes: 0 ok, 1 refused or failed, 2 usage error.
+"""
+import importlib.util, os, re, subprocess, sys, tempfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+spec = importlib.util.spec_from_file_location("common", os.path.join(HERE, "..", "common.py"))
+c = importlib.util.module_from_spec(spec)
+sys.modules["common"] = c
+spec.loader.exec_module(c)
+
+REPO, TAG = "https://github.com/atar-axis/xpadneo.git", "v0.10.5"
+COMMIT = "e8f103a77f777c2c54536dd947969cf228699c13"      # the tag may move; this may not
+MODALIAS = "usb:v045Ep02E0d0903"                          # what the GP200 claims to be; real Xbox pads too
+MAC_RE = r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}"
+
+
+def bt(*a):
+    return c.run("timeout", "15", "bluetoothctl", *a, check=False)
+
+
+def find_mac():
+    macs = re.findall(r"^Device (%s) " % MAC_RE, bt("devices"), re.M)
+    hits = [m for m in macs if MODALIAS in bt("info", m)]
+    if len(hits) != 1:
+        raise c.Refuse("found %d pads known to Bluetooth as %s. Put the pad in Xbox pairing mode, run "
+                       "'bluetoothctl --timeout 30 scan on' and pass its address: gp200-setup install MAC"
+                       % (len(hits), MODALIAS))
+    return hits[0]
+
+
+def install_driver():
+    if re.search(r"^hid-xpadneo[/,].*installed", c.run("dkms", "status", check=False), re.M):
+        print("xpadneo is already installed, leaving it alone")
+        return
+    need = [t for t in ("git", "make", "dkms", "gcc") if not c.run("sh", "-c", "command -v " + t, check=False).strip()]
+    if need or not os.path.isdir(c.P("/lib/modules/%s/build" % os.uname().release)):
+        raise c.Refuse("first run: sudo apt install git make gcc dkms linux-headers-amd64 (then reboot if the "
+                       "kernel was updated)")
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "xpadneo")
+        c.run("git", "clone", "--quiet", "--depth", "1", "--branch", TAG, REPO, src)
+        head = c.run("git", "-C", src, "rev-parse", "HEAD").strip()
+        if head != COMMIT:
+            raise c.Refuse("xpadneo %s is now commit %s, expected %s" % (TAG, head, COMMIT))
+        print("building xpadneo, this takes a few minutes...")
+        r = subprocess.run(["./install.sh"], cwd=src)
+        if r.returncode:
+            raise c.Refuse("the xpadneo installer failed")
+
+
+def files(mac):
+    """{path: (text, mode)}"""
+    def ours(n):
+        with open(os.path.join(HERE, n)) as f:
+            return f.read()
+    return {
+        "/etc/gamepad-fix.conf": ("MAC=%s\n" % mac, 0o644),
+        "/etc/modprobe.d/xpadneo-local.conf": (
+            "# NYK Rogue GP200: clone rumble handling (no pulse, trigger rumble or motor masking)\n"
+            "options hid_xpadneo quirks=%s+7 ff_connect_notify=0\n" % mac.lower(), 0o644),
+        "/etc/modprobe.d/xbox_bt.conf": ("options bluetooth disable_ertm=Y\n", 0o644),
+        "/etc/modules-load.d/xpadneo.conf": ("uhid\nhid_xpadneo\n", 0o644),
+        "/usr/local/bin/gamepad-fix": (ours("gamepad-fix"), 0o755),
+        "/usr/local/share/applications/gamepad-fix.desktop": (ours("gamepad-fix.desktop"), 0o644),
+    }
+
+
+def install(mac=None):
+    mac = mac.upper() if mac else find_mac()
+    if not re.fullmatch(MAC_RE, mac):
+        raise c.Refuse("not a Bluetooth address: " + mac)
+    want = files(mac)
+    old = (c.recorded("gp200-gamepad") or {}).get("files", [])
+    foreign = [p for p, (t, _) in want.items()
+               if p not in old and os.path.exists(c.P(p)) and c.rd(p) != t]
+    if foreign:
+        raise c.Refuse("different file already there, move it away first: " + ", ".join(foreign))
+    install_driver()
+    made = [p for p in want if not os.path.exists(c.P(p))]
+    c.record("gp200-gamepad", {"files": sorted(set(old) | set(made))})
+    for p, (text, mode) in want.items():
+        c.wr(p, text, mode)
+    print("Installed for %s. Reboot, then run: gamepad-fix --repair" % mac)
+
+
+def undo():
+    r = c.recorded("gp200-gamepad")
+    if not r:
+        print("nothing recorded to undo")
+        return
+    if not set(r.get("files", [])) <= set(files("00:00:00:00:00:00")):
+        raise c.Refuse("unexpected file in the record")
+    for p in r["files"]:
+        c.rm(p)
+    c.forget("gp200-gamepad")
+    print("Undone; reboot to take effect. The xpadneo driver stays: its own uninstall.sh removes it.")
+
+
+def main(argv):
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    if not (argv == ["undo"] or (argv[:1] == ["install"] and len(argv) <= 2)):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        if os.geteuid():
+            raise c.Refuse("run as root (sudo)")
+        undo() if argv == ["undo"] else install(*argv[1:])
+    except (c.Refuse, OSError) as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
