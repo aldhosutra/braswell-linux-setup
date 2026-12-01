@@ -6,11 +6,13 @@ Read README.md first. This repository contains independent fixes; each one decid
 
 - **Never bypass a refusal.** Do not edit checks, constants, records or state files to make a machine pass. If
   something refuses, report the reason and stop.
-- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`/`restore`, gamepad `install`, and every reboot. Never reboot without a yes.
+- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`/`restore`, gamepad `install`, every `waydroid-setup` command, and every reboot. Never reboot without a yes.
 - The HDMI fix can black out a device with a real built-in screen. Say that the screen may be dark and that unsaved
   work will be lost. Only the user can see the picture; never run `confirm` on a guess.
 - Never ask for a password. Use `pkexec` (desktop pop-up) or have the user run the `sudo` command.
 - A reboot ends your session. Record progress first and tell the user how to come back.
+- For `waydroid-setup arm` and `strict off`, explain the trade-off in its README first; each needs its own yes. Do not
+  patch apps or bypass their protection.
 - Do not upload dumped tables, logs, disk IDs or network details.
 - Go by `check`, not by PC model or CPU. `tested/` is a record, never a reason to act. One exception:
   HDMI `restore` accepts a saved table only if its hash and the BIOS are the proven ones. Never add to `PROVEN`
@@ -41,5 +43,5 @@ Read README.md first. This repository contains independent fixes; each one decid
 
 Standard library only. A new fix is `fixes/<name>/fix.py` with `check()`, `apply()` and `undo()`; detect the fault or
 component, refuse when unsure, record what you change, and add tests. The HDMI `patch()` must stay a pure function.
-Never commit vendor tables or Bluetooth addresses. Widen a check only with hardware evidence. Keep "tested" claims honest. Run
+Never commit vendor tables, Bluetooth addresses, Google device IDs or ARM translation files. Widen a check only with hardware evidence. Keep "tested" claims honest. Run
 `python3 -m unittest discover tests`. `CLAUDE.md` is a symlink to this file.

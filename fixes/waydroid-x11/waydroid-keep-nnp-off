@@ -1,0 +1,7 @@
+#!/bin/sh
+# Keep lxc.no_new_privs = 0 for Waydroid (real Android runs without it).
+# Run by waydroid-container.service before start. Undo: waydroid-setup strict on
+for f in /usr/lib/waydroid/data/configs/config_3 /var/lib/waydroid/lxc/waydroid/config; do
+    [ -f "$f" ] && sed -i 's/^lxc\.no_new_privs *= *1 *$/lxc.no_new_privs = 0/' "$f"
+done
+exit 0

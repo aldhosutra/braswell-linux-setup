@@ -1,0 +1,6 @@
+[Unit]
+Description=Announce connected game controllers to Waydroid
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/waydroid-announce-gamepad

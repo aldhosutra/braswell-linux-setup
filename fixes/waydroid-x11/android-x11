@@ -1,0 +1,72 @@
+#!/bin/bash
+# Run Waydroid in a Weston window on the X11 desktop.
+#   android-x11            full screen (Alt+F11 toggles)
+#   android-x11 --window   1152x648 window
+#   android-x11 --app PKG  open one app (starts Android full screen if needed)
+#   android-x11 --stop     stop everything
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/android-waydroid.log"
+SOCK=waydroid-x11
+[ "$1" = --stop ] && { waydroid session stop; pkill -f -- "--socket=$SOCK"; exit; }
+APP=; [ "$1" = --app ] && APP=$2
+
+# Waydroid's app icons need Android open already; point them at this script.
+fix_icons() {
+    sed -i -E "s#^Exec=waydroid app launch ([A-Za-z0-9._]+)\$#Exec=/usr/local/bin/android-x11 --app \\1#" \
+        "$HOME"/.local/share/applications/waydroid.*.desktop 2>/dev/null
+}
+wait_boot() {
+    for _ in $(seq 60); do
+        [ "$(waydroid prop get sys.boot_completed 2>/dev/null | tail -1)" = 1 ] && return 0; sleep 1
+    done
+    return 1
+}
+launch_app() { # wait for Android to finish booting, then open the app
+    wait_boot
+    sleep "$1"; waydroid app launch "$2" >>"$LOG" 2>&1
+}
+announce_pad() { # tell Android about an already connected controller
+    sleep 5; wait_boot && sleep 4 && echo "$$" > /run/waydroid-gamepad/announce
+}
+if [ -n "$APP" ] && waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' && pgrep -x weston >/dev/null; then
+    launch_app 0 "$APP"; wmctrl -a 'Weston Compositor'; exit
+fi
+
+exec 9>"$XDG_RUNTIME_DIR/android-waydroid.lock"
+flock -n 9 || { notify-send Android "Android is already running" 2>/dev/null; exit 1; }
+
+FULL=1; W=1152; H=648
+if [ "$1" = --window ]; then FULL=; else
+    read -r W H < <(xrandr | awk '/ connected/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+\+/){split($i,a,/[x+]/); print a[1],a[2]; exit}}')
+    : "${W:=1280}" "${H:=720}"
+fi
+
+waydroid session stop >/dev/null 2>&1   # drop a session bound to an old window
+# not Weston's own --fullscreen: it draws 1024x600 inside the full-screen window
+weston --backend=x11 --shell=kiosk --idle-time=0 --no-config \
+       --socket=$SOCK --width="$W" --height="$H" >"$LOG" 2>&1 9>&- &
+P=$!
+cleanup() { waydroid session stop >>"$LOG" 2>&1; kill $P 2>/dev/null; fix_icons; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/$SOCK" ] && break; sleep .2; done
+[ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { notify-send Android "Window failed to start, see $LOG" 2>/dev/null; exit 1; }
+
+# go full screen before Android starts, so Android picks the right size
+if [ -n "$FULL" ]; then
+    for _ in $(seq 25); do
+        WID=$(wmctrl -l | awk '/Weston Compositor/{print $1; exit}')
+        [ -n "$WID" ] && break; sleep .2
+    done
+    if [ -n "$WID" ]; then
+        wmctrl -i -r "$WID" -b add,fullscreen
+        for _ in $(seq 25); do
+            xwininfo -id "$WID" | grep -q "Height: $H" && break; sleep .2
+        done
+        sleep .5
+    fi
+fi
+WAYLAND_DISPLAY=$SOCK XDG_SESSION_TYPE=wayland waydroid show-full-ui >>"$LOG" 2>&1 9>&- &
+[ -n "$APP" ] && launch_app 8 "$APP" 9>&- &
+announce_pad 2>>"$LOG" 9>&- &
+( sleep 45; fix_icons ) 9>&- &
+wait $P          # closing the window stops Android

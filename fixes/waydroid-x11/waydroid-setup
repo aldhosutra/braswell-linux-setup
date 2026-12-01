@@ -1,0 +1,286 @@
+#!/usr/bin/python3 -I
+"""waydroid-setup: Android (Waydroid) in a Weston window on an X11 desktop. Debian 13 based systems.
+
+  sudo ./waydroid-setup install            packages, binder, firewall, launcher, gamepad helper
+  sudo ./waydroid-setup arm houdini|ndk    add third-party ARM translation (downloaded, hash checked)
+  sudo ./waydroid-setup arm none           remove it
+  sudo ./waydroid-setup strict off|on      off: run Android without no_new_privs (read the README first)
+  sudo ./waydroid-setup undo               reverts the above; packages and Android data stay
+
+Exit codes: 0 ok, 1 refused or failed, 2 usage error.
+"""
+import configparser, hashlib, importlib.util, io, os, pwd, re, shutil, sys, urllib.request, zipfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+spec = importlib.util.spec_from_file_location("common", os.path.join(HERE, "..", "common.py"))
+c = importlib.util.module_from_spec(spec)
+sys.modules["common"] = c
+spec.loader.exec_module(c)
+
+NAME = "waydroid-x11"
+W = "/var/lib/waydroid"
+CFG, OVERLAY = W + "/waydroid.cfg", W + "/overlay/system"
+SOURCES = "/etc/apt/sources.list.d/trixie-backports.sources"
+BPO = ["waydroid", "python3-gbinder", "libgbinder1", "libglibutil1"]
+PKGS = ["weston", "dnsmasq-base", "ca-certificates", "wmctrl", "x11-utils", "x11-xserver-utils"]
+LXC_UNITS = ["lxc-net.service", "lxc.service", "lxc-monitord.service"]
+UFW = [["allow", "in", "on", "waydroid0", "to", "any", "port", "53"],
+       ["allow", "in", "on", "waydroid0", "to", "any", "port", "67", "proto", "udp"],
+       ["route", "allow", "in", "on", "waydroid0"]]
+KEEP, DROPIN = "/usr/local/sbin/waydroid-keep-nnp-off", "/etc/systemd/system/waydroid-container.service.d/nnp.conf"
+NNP_FILES = ["/usr/lib/waydroid/data/configs/config_3", W + "/lxc/waydroid/config"]
+GH = "https://github.com/supremegamers/%s/archive/%s.zip"
+LAYERS = {
+    "houdini": (GH % ("vendor_intel_proprietary_houdini", "2f8f088671182e17e67321e098e8411a3972a628"),
+                "2e82cdc88ddc4d418f7fb861aeebb7c49c83a91b97f57da10510b5e1146a4ed5", {"ro.dalvik.vm.native.bridge": "libhoudini.so"}),
+    "ndk": (GH % ("vendor_google_proprietary_ndk_translation-prebuilt", "68734c52556d3d7a6db34c603dd9276915c29f2f"),
+            "a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0",
+            {"ro.dalvik.vm.native.bridge": "libndk_translation.so", "ro.ndk_translation.version": "0.2.3"}),
+}
+ABI = {"ro.product.cpu.abilist": "x86_64,x86,arm64-v8a,armeabi-v7a,armeabi",
+       "ro.product.cpu.abilist32": "x86,armeabi-v7a,armeabi", "ro.product.cpu.abilist64": "x86_64,arm64-v8a",
+       "ro.dalvik.vm.isa.arm": "x86", "ro.dalvik.vm.isa.arm64": "x86_64"}
+KEYS = set(ABI) | {k for _, _, p in LAYERS.values() for k in p}
+# Libraries only. etc/init and etc/binfmt_misc would register ARM handlers in the HOST kernel, so they stay out.
+WANTED = re.compile(r"[^/]+/prebuilts/((?:lib|lib64|bin)/.+|etc/(?:ld\.config|cpuinfo)\.arm(?:64)?\.txt)")
+
+
+def ours(n):
+    with open(os.path.join(HERE, n)) as f:
+        return f.read()
+
+
+def files(user):
+    """{path: (text, mode)}"""
+    return {
+        SOURCES: ("Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: trixie-backports\nComponents: main\n"
+                  "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n", 0o644),
+        "/etc/modprobe.d/waydroid-binder.conf": ("options binder_linux devices=binder,hwbinder,vndbinder\n", 0o644),
+        "/etc/modules-load.d/waydroid.conf": ("binder_linux\n", 0o644),
+        "/etc/tmpfiles.d/waydroid-gamepad.conf": ("d /run/waydroid-gamepad 0755 %s %s -\n" % (user, user), 0o644),
+        "/etc/systemd/system/waydroid-gamepad.service": (ours("waydroid-gamepad.service"), 0o644),
+        "/etc/systemd/system/waydroid-gamepad.path": (ours("waydroid-gamepad.path"), 0o644),
+        "/usr/local/sbin/waydroid-announce-gamepad": (ours("waydroid-announce-gamepad"), 0o755),
+        "/usr/local/bin/android-x11": (ours("android-x11"), 0o755),
+        "/usr/local/share/applications/android-x11.desktop": (ours("android-x11.desktop"), 0o644),
+        "/usr/local/share/applications/android-x11-window.desktop": (ours("android-x11-window.desktop"), 0o644),
+    }
+
+
+def caller():
+    uid = int(os.environ.get("SUDO_UID") or os.environ.get("PKEXEC_UID") or 0)
+    if not uid:
+        raise c.Refuse("run it through sudo or pkexec as the desktop user, not from a root shell")
+    return pwd.getpwuid(uid).pw_name
+
+
+def state():
+    return c.recorded(NAME) or {}
+
+
+def save(**kw):
+    c.record(NAME, dict(state(), **kw))
+
+
+def installed(pkg):
+    return "install ok installed" in c.run("dpkg-query", "-W", "-f=${Status}", pkg, check=False)
+
+
+def stopped():
+    """Changing a running container is asking for trouble."""
+    if c.run("pgrep", "-x", "lxc-start", check=False).strip():
+        raise c.Refuse("Android is running: close it first")
+
+
+def install(user=None):
+    user = user or caller()
+    if "VERSION_CODENAME=trixie" not in c.rd("/etc/os-release", ""):
+        raise c.Refuse("only Debian 13 (trixie) based systems are supported")
+    if "sse4_2" not in c.rd("/proc/cpuinfo", "").split():
+        raise c.Refuse("the CPU has no SSE4.2")
+    want = files(user)
+    old = state().get("files", [])
+    foreign = [p for p, (t, _) in want.items() if p not in old and os.path.exists(c.P(p)) and c.rd(p) != t]
+    if foreign:
+        raise c.Refuse("different file already there, move it away first: " + ", ".join(foreign))
+    made = [p for p in want if not os.path.exists(c.P(p))]
+    had_lxc = installed("lxc")
+    save(files=sorted(set(old) | set(made)))
+    for p, (text, mode) in want.items():
+        c.wr(p, text, mode)
+    if not os.path.exists(c.P("/dev/binder")):
+        c.run("modprobe", "binder_linux")
+    c.run("apt-get", "update", "-q")
+    c.run("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-remove",
+          "--no-install-recommends", *[p + "/trixie-backports" for p in BPO], *PKGS)
+    if not had_lxc:                       # Waydroid brings its own bridge
+        save(lxc_disabled=True)
+        c.run("systemctl", "disable", "--now", *LXC_UNITS, check=False)
+    if "Status: active" in c.run("ufw", "status", check=False):
+        save(ufw=True)
+        for r in UFW:
+            c.run("ufw", *r, "comment", "waydroid")
+    c.run("systemd-tmpfiles", "--create", "/etc/tmpfiles.d/waydroid-gamepad.conf")
+    c.run("systemctl", "daemon-reload")
+    c.run("systemctl", "enable", "--now", "waydroid-gamepad.path")
+    print("Installed. Next: sudo waydroid init -s GAPPS  (downloads about 1 GB), then start Android from the menu.")
+
+
+def fetch(url, want):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        data = r.read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        raise c.Refuse("%s has sha256 %s, expected %s" % (url, got, want))
+    return data
+
+
+def unpack(data, dest):
+    n = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for i in z.infolist():
+            m = WANTED.fullmatch(i.filename)
+            if not m or i.is_dir():
+                continue
+            rel = m.group(1)
+            if ".." in rel.split("/"):
+                raise c.Refuse("unsafe path in the archive: " + rel)
+            p = os.path.join(dest, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(z.read(i))
+            os.chmod(p, 0o755 if rel.startswith("bin/") else 0o644)
+            n += 1
+    if not n:
+        raise c.Refuse("nothing usable in the archive")
+    for d, _, _ in os.walk(dest):
+        os.chmod(d, 0o755)
+
+
+def set_props(props):
+    cfg = configparser.ConfigParser()
+    cfg.optionxform = str
+    cfg.read(c.P(CFG))
+    if not cfg.has_section("properties"):
+        raise c.Refuse("no [properties] in %s: run 'waydroid init' first" % CFG)
+    p = cfg["properties"]
+    mine = state().get("arm")
+    if not mine and KEYS & set(p):
+        raise c.Refuse("ARM translation was already set up by something else")
+    for k in KEYS:
+        p.pop(k, None)
+    p.update(props)
+    out = io.StringIO()
+    cfg.write(out)
+    c.wr(CFG, out.getvalue())
+
+
+def rebuild():
+    c.run("waydroid", "upgrade", "-o")
+    c.run("systemctl", "start", "waydroid-container.service")
+
+
+def arm(which):
+    stopped()
+    mine = state().get("arm")
+    if which == "none" and not mine:
+        print("nothing recorded to remove")
+        return
+    if not os.path.exists(c.P(CFG)):
+        raise c.Refuse("run 'sudo waydroid init -s GAPPS' first")
+    if os.path.exists(c.P(OVERLAY)) and not mine:
+        raise c.Refuse(OVERLAY + " already has files in it")
+    new = c.P(OVERLAY) + ".new"
+    shutil.rmtree(new, ignore_errors=True)
+    if which != "none":
+        url, sha, props = LAYERS[which]
+        unpack(fetch(url, sha), new)
+    c.run("systemctl", "stop", "waydroid-container.service")
+    set_props({} if which == "none" else dict(ABI, **props))
+    save(arm=which)
+    shutil.rmtree(c.P(OVERLAY), ignore_errors=True)
+    if which != "none":
+        os.rename(new, c.P(OVERLAY))
+    else:
+        save(arm=None)
+    rebuild()
+    print("ARM translation: " + which)
+
+
+def sub_nnp(old, new):
+    for f in NNP_FILES:
+        t = c.rd(f, "")
+        if t:
+            c.wr(f, re.sub(r"(?m)^lxc\.no_new_privs *= *%s *$" % old, "lxc.no_new_privs = " + new, t))
+
+
+def strict(mode):
+    stopped()
+    if mode == "off":
+        if not any(c.rd(f, "") for f in NNP_FILES):
+            raise c.Refuse("Waydroid is not set up yet")
+        for p, t in ((KEEP, ours("waydroid-keep-nnp-off")), (DROPIN, "[Service]\nExecStartPre=%s\n" % KEEP)):
+            if not state().get("nnp") and os.path.exists(c.P(p)) and c.rd(p) != t:
+                raise c.Refuse("different file already there: " + p)
+        save(nnp=True)
+        c.wr(KEEP, ours("waydroid-keep-nnp-off"), 0o755)
+        c.wr(DROPIN, "[Service]\nExecStartPre=%s\n" % KEEP)
+    else:
+        if not state().get("nnp"):
+            print("nothing recorded to turn back on")
+            return
+        c.rm(DROPIN)
+        c.rm(KEEP)
+        sub_nnp("0", "1")
+        save(nnp=False)
+    c.run("systemctl", "daemon-reload")
+    c.run("systemctl", "restart", "waydroid-container.service")
+    print("no_new_privs is " + mode)
+
+
+def undo():
+    r = state()
+    if not r:
+        print("nothing recorded to undo")
+        return
+    if not set(r.get("files", [])) <= set(files("x")):
+        raise c.Refuse("unexpected file in the record")
+    stopped()
+    if r.get("nnp"):
+        strict("on")
+    if r.get("arm"):
+        arm("none")
+    c.run("systemctl", "disable", "--now", "waydroid-gamepad.path", check=False)
+    for p in r.get("files", []):
+        c.rm(p)
+    if r.get("ufw"):
+        for u in UFW:
+            c.run("ufw", *(["route", "delete"] + u[1:] if u[0] == "route" else ["delete"] + u), check=False)
+    if r.get("lxc_disabled"):
+        c.run("systemctl", "enable", *LXC_UNITS, check=False)
+    c.run("systemctl", "daemon-reload", check=False)
+    c.forget(NAME)
+    print("Undone. Packages and Android data stay: 'sudo apt remove waydroid weston', %s, ~/.local/share/waydroid." % W)
+
+
+def main(argv):
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    acts = {("install",): install, ("undo",): undo, ("strict", "off"): lambda: strict("off"),
+            ("strict", "on"): lambda: strict("on"), ("arm", "none"): lambda: arm("none")}
+    acts.update({("arm", n): (lambda n=n: arm(n)) for n in LAYERS})
+    if tuple(argv) not in acts:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        if os.geteuid():
+            raise c.Refuse("run as root (sudo)")
+        acts[tuple(argv)]()
+    except (c.Refuse, OSError, configparser.Error, zipfile.BadZipFile) as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

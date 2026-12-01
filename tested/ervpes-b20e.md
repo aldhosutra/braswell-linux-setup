@@ -18,6 +18,11 @@ TV connected by HDMI. Tested 2026-12-01 on MX Linux 25.3 Xfce (Debian 13), syste
 | Steam "Disk Write Error" | exFAT SD card has no symlinks | ext4 `SteamSD`: symlink test passed |
 | Proton games exit at launch | GPU has Vulkan 1.2, DXVK needs 1.3 | wined3d, see [docs/steam.md](../docs/steam.md) |
 
+## Android (Waydroid), 2026-12-01/02
+
+Waydroid 1.6.3 in nested Weston: OpenGL ES 3.2 on the HD 405, network, Play Store, sound, full screen and gamepad work.
+Details, games and limits: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md).
+
 ## How the display fault was found
 
 1. `nomodeset` explained the missing acceleration, modes and HDMI audio together.
@@ -38,4 +43,4 @@ TV connected by HDMI. Tested 2026-12-01 on MX Linux 25.3 Xfce (Debian 13), syste
 ## Not tested
 
 Suspend, Ethernet, a kernel update after the fix, and this repository's
-`apply`/`undo`, `gp200-setup`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.
+`apply`/`undo`, `gp200-setup`, `waydroid-setup`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.

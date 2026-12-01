@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android (Windowed)
+Comment=Run Android apps and games in a resizable window
+Exec=/usr/local/bin/android-x11 --window
+Icon=waydroid
+Terminal=false
+Categories=Game;
+Keywords=android;waydroid;games;

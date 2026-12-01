@@ -20,6 +20,7 @@ bar = load("fixes/wifi-bar-unassigned/fix.py", "fbar")
 ps = load("fixes/wifi-power-save/fix.py", "fps")
 sd = load("fixes/steam-sd-mount/fix.py", "fsd")
 pad = load("fixes/gp200-gamepad/fix.py", "fpad")
+way = load("fixes/waydroid-x11/fix.py", "fway")
 hdmi = load("fixes/hdmi-ghost-edp/fix.py", "fhdmi")
 
 
@@ -295,6 +296,140 @@ class Pad(Base):
         with self.assertRaises(c.Refuse):
             t.install(self.MAC)
         self.assertFalse(os.path.exists(c.P("/etc/gamepad-fix.conf")))
+
+
+class Waydroid(Base):
+    CFG = "[waydroid]\narch = x86_64\n\n[properties]\nkeep.Me = 1\n"
+
+    def tool(self):
+        import importlib.machinery
+        path = os.path.join(TOP, "fixes/waydroid-x11/waydroid-setup")
+        l = importlib.machinery.SourceFileLoader("waydroid_setup", path)
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("waydroid_setup", l))
+        l.exec_module(m)
+        self.addCleanup(sys.modules.__setitem__, "common", c)
+        m.c = c
+        self.w("/etc/os-release", "VERSION_CODENAME=trixie\n")
+        self.w("/proc/cpuinfo", "flags : sse4_2 ssse3\n")
+        return m
+
+    def zip(self, *names):
+        import io, zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            for n in names:
+                z.writestr(n, "data")
+        return b.getvalue()
+
+    def test_never_automatic(self):
+        self.assertEqual(self.st(way), "not-needed")
+        self.w("/proc/cpuinfo", "flags : sse4_2\n")
+        self.assertEqual(self.st(way), "manual")
+        for f in (way.apply, way.undo):
+            with self.assertRaises(c.Refuse):
+                f()
+        self.w("/usr/bin/waydroid")
+        self.assertEqual(self.st(way), "not-needed")
+
+    def test_install_and_undo(self):
+        t = self.tool()
+        self.replies["ufw status"] = "Status: active\n"
+        t.install("someone")
+        self.assertTrue(os.access(c.P("/usr/local/bin/android-x11"), os.X_OK))
+        self.assertIn("someone", c.rd("/etc/tmpfiles.d/waydroid-gamepad.conf"))
+        self.assertTrue(any("--no-remove" in x and "waydroid/trixie-backports" in x for x in self.calls))
+        self.assertTrue(any(x.startswith("systemctl disable --now lxc-net") for x in self.calls))
+        t.undo()
+        self.assertIn("ufw route delete allow in on waydroid0", self.calls)
+        self.assertFalse(os.path.exists(c.P("/usr/local/bin/android-x11")))
+        self.assertIsNone(c.recorded("waydroid-x11"))
+
+    def test_existing_lxc_and_no_ufw_left_alone(self):
+        t = self.tool()
+        self.replies["dpkg-query"] = "install ok installed"
+        t.install("someone")
+        self.assertFalse([x for x in self.calls if "lxc-net" in x or x.startswith("ufw allow")])
+
+    def test_install_refusals(self):
+        t = self.tool()
+        self.w("/usr/local/bin/android-x11", "mine")
+        with self.assertRaises(c.Refuse):
+            t.install("someone")
+        self.assertEqual(c.rd("/usr/local/bin/android-x11"), "mine")
+        c.rm("/usr/local/bin/android-x11")
+        self.w("/etc/os-release", "VERSION_CODENAME=bookworm\n")
+        with self.assertRaises(c.Refuse):
+            t.install("someone")
+
+    def test_arm_cycle(self):
+        t = self.tool()
+        self.w(t.CFG, self.CFG)
+        data = self.zip("r/prebuilts/lib64/libhoudini.so", "r/prebuilts/bin/houdini", "r/prebuilts/etc/init/x.rc",
+                        "r/prebuilts/etc/binfmt_misc/arm_exe", "r/prebuilts/etc/cpuinfo.arm64.txt", "r/README.md")
+        t.fetch = lambda url, sha: data
+        t.arm("houdini")
+        o = c.P(t.OVERLAY)
+        self.assertTrue(os.access(o + "/bin/houdini", os.X_OK))
+        self.assertEqual(sorted(os.listdir(o)), ["bin", "etc", "lib64"])
+        self.assertEqual(os.listdir(o + "/etc"), ["cpuinfo.arm64.txt"])
+        self.assertIn("libhoudini.so", c.rd(t.CFG))
+        t.arm("ndk")
+        self.assertIn("libndk_translation.so", c.rd(t.CFG))
+        t.arm("none")
+        self.assertFalse(os.path.exists(o))
+        self.assertNotIn("native.bridge", c.rd(t.CFG))
+        self.assertIn("keep.Me = 1", c.rd(t.CFG))
+
+    def test_arm_refusals(self):
+        t = self.tool()
+        with self.assertRaises(c.Refuse):
+            t.arm("houdini")
+        self.w(t.CFG, self.CFG)
+        with self.assertRaises(c.Refuse):
+            t.unpack(self.zip("r/prebuilts/lib/../../../x"), self.r + "/out")
+        self.w(t.OVERLAY + "/lib/mine.so")
+        with self.assertRaises(c.Refuse):
+            t.arm("houdini")
+        self.replies["pgrep"] = "42\n"
+        for f in (lambda: t.arm("none"), lambda: t.strict("off")):
+            with self.assertRaises(c.Refuse):
+                f()
+
+    def test_foreign_arm_setup_is_kept(self):
+        t = self.tool()
+        self.w(t.CFG, self.CFG + "ro.dalvik.vm.native.bridge = other.so\n")
+        t.fetch = lambda url, sha: self.zip("r/prebuilts/lib/a.so")
+        with self.assertRaises(c.Refuse):
+            t.arm("houdini")
+        self.assertIn("other.so", c.rd(t.CFG))
+
+    def test_wrong_hash(self):
+        import io
+        t = self.tool()
+        t.urllib.request.urlopen, real = (lambda *a, **k: io.BytesIO(b"evil")), t.urllib.request.urlopen
+        self.addCleanup(setattr, t.urllib.request, "urlopen", real)
+        with self.assertRaises(c.Refuse):
+            t.fetch(*t.LAYERS["ndk"][:2])
+
+    def test_strict_cycle(self):
+        t = self.tool()
+        with self.assertRaises(c.Refuse):
+            t.strict("off")
+        for f in t.NNP_FILES:
+            self.w(f, "a = 1\nlxc.no_new_privs = 0\n")
+        t.strict("on")
+        self.assertIn("privs = 0", c.rd(t.NNP_FILES[0]))        # not ours, left alone
+        t.strict("off")
+        self.assertIn(t.KEEP, c.rd(t.DROPIN))
+        t.undo()
+        self.assertFalse(os.path.exists(c.P(t.KEEP)))
+        self.assertIn("a = 1\nlxc.no_new_privs = 1\n", c.rd(t.NNP_FILES[1]))
+
+    def test_forged_record(self):
+        t = self.tool()
+        c.record("waydroid-x11", {"files": ["/etc/passwd"]})
+        with self.assertRaises(c.Refuse):
+            t.undo()
 
 
 if __name__ == "__main__":

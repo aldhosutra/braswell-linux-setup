@@ -15,6 +15,7 @@ apply, refuses when unsure, and can be undone.
 | [wifi-bar-unassigned](fixes/wifi-bar-unassigned/README.md) | Wi-Fi missing after some boots | RTL8821CE card on a Braswell host bridge |
 | wifi-power-save | Constant `rtw_8821ce` LPS errors | RTL8821CE card, NetworkManager, setting not chosen already |
 | [gp200-gamepad](fixes/gp200-gamepad/README.md) | Bluetooth pad connects but does nothing | manual: you own a NYK Rogue GP200 |
+| [waydroid-x11](fixes/waydroid-x11/README.md) | Want Android games on an X11 desktop | manual: your choice, has security trade-offs |
 | steam-sd-mount | Steam SD card not mounted at boot | exactly one ext4 partition labelled `SteamSD` |
 
 **Reinstalling?** Follow [docs/fresh-install.md](docs/fresh-install.md). Games: [docs/steam.md](docs/steam.md).
@@ -28,7 +29,7 @@ sudo ./setup undo clock-utc           # reverts only what this tool recorded
 ```
 
 The HDMI fix is `manual` on purpose: it needs reboots and someone watching the screen. The gamepad is `manual`
-because it cannot be told from a real Xbox pad. The check cannot see a Windows
+because it cannot be told from a real Xbox pad, and Waydroid because it is optional. The check cannot see a Windows
 disk that is unplugged, or a drive you attach later.
 
 ## Scope and status

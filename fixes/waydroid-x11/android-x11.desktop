@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android (Full Screen)
+Comment=Run Android apps and games full screen
+Exec=/usr/local/bin/android-x11
+Icon=waydroid
+Terminal=false
+Categories=Game;
+Keywords=android;waydroid;games;

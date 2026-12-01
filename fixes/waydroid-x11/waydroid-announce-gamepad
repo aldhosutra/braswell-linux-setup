@@ -1,0 +1,11 @@
+#!/bin/sh
+# Re-announce connected game controllers so a running Waydroid notices them
+# (needs persist.waydroid.uevent=true). Only joystick event nodes are touched.
+pgrep -x lxc-start >/dev/null || { echo "Waydroid is not running"; exit 0; }
+for d in /sys/class/input/event*; do
+    if udevadm info --query=property --path="$d" | grep -qx 'ID_INPUT_JOYSTICK=1'; then
+        echo "announcing ${d##*/}: $(cat "$d/device/name" 2>/dev/null)"
+        udevadm trigger --action=add "$d"
+    fi
+done
+exit 0

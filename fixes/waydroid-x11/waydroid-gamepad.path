@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for the Android launcher asking to announce game controllers
+
+[Path]
+PathModified=/run/waydroid-gamepad/announce
+
+[Install]
+WantedBy=multi-user.target

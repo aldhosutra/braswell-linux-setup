@@ -28,6 +28,7 @@ installer format it.
    [dump, test, confirm, apply](../fixes/hdmi-ghost-edp/README.md) path.
 6. Gamepad: [fixes/gp200-gamepad](../fixes/gp200-gamepad/README.md), then reboot and `gamepad-fix --repair`.
 7. Steam: [steam.md](steam.md).
-8. Run `./setup check` again, and test picture, sound, Wi-Fi, Bluetooth, gamepad and video.
+8. Optional, Android games: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md).
+9. Run `./setup check` again, and test picture, sound, Wi-Fi, Bluetooth, gamepad and video.
 
 Done by hand and deliberately not automated: nothing formats the SD card, edits the BIOS or reboots for you.
