@@ -6,11 +6,14 @@
 #   b20e-link          connect (starts Deskflow on the Mac if needed)
 #   b20e-link off      disconnect
 #   b20e-link status   show the B20E side
+#   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
+#   b20e-link update   replace this script with the copy kept on the B20E
 #
 # The B20E's SSH address (user@host) comes from $B20E or the file ~/.config/b20e-link.
 
 PORT=24800
 LINK='~/.local/bin/deskflow-link'
+SOURCE='~/.local/share/deskflow-link/b20e-link'   # on the B20E, used by "update"
 B20E="${B20E:-$(cat ~/.config/b20e-link 2>/dev/null)}"
 if [ -z "$B20E" ]; then
     echo "Set the B20E's SSH address once, for example:" >&2
@@ -20,6 +23,66 @@ fi
 
 remote() { ssh -o ConnectTimeout=8 "$B20E" "$@"; }
 listening() { nc -z -G 2 127.0.0.1 "$PORT" >/dev/null 2>&1; }
+
+# macOS Secure Input: while an app holds it, no other program (Deskflow too) sees the keyboard.
+secure_pid() {
+    ioreg -l -w 0 2>/dev/null |
+        grep -o '"kCGSSessionSecureInputPID"=[0-9]*' | head -1 | cut -d= -f2
+}
+
+keys() {
+    pid=$(secure_pid)
+    if [ -z "$pid" ] || [ "$pid" = 0 ]; then echo "Nothing is blocking the keyboard."; return 0; fi
+    app=$(ps -p "$pid" -o comm= 2>/dev/null)
+    if [ -z "$app" ]; then
+        echo "Secure Input is left on by a program that has already quit (pid $pid)."
+        echo "Lock the screen (Control-Command-Q) and unlock it again to clear it."
+        return 1
+    fi
+    case "$app" in
+        *.app/*) name=$(printf '%s\n' "$app" | sed 's|\.app/.*||; s|.*/||') ;;   # the app bundle's name
+        *)       name=$(basename "$app") ;;
+    esac
+    echo "\"$name\" (pid $pid) is blocking the keyboard."
+    case "$app" in
+        */Terminal.app/*|*/Terminal)
+            echo "Terminal menu > Secure Keyboard Entry: turn it off (it blocks while Terminal is in front)." ;;
+        */iTerm*)
+            echo "iTerm2 menu > Secure Keyboard Entry: turn it off (it blocks while iTerm2 is in front)." ;;
+        *loginwindow*)
+            echo "A macOS bug after unlocking. Lock the screen (Control-Command-Q) and unlock it again."; return 1 ;;
+        *)
+            echo "Usually a password field that has focus. Click out of it, or quit $name." ;;
+    esac
+    case "$app" in */Terminal.app/*|*/Terminal|*/iTerm*) return 1 ;; esac
+    [ -t 0 ] || return 1
+    printf 'Quit %s now? Unsaved work in it may be lost. [y/N] ' "$name"
+    read -r a
+    case "$a" in
+        y|Y) osascript -e "tell application \"$name\" to quit" && echo "Asked $name to quit." ;;
+        *) return 1 ;;
+    esac
+}
+
+update() {
+    self=$0
+    case "$self" in */*) ;; *) self=$(command -v "$self") ;; esac
+    while [ -L "$self" ]; do
+        l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac
+    done
+    [ -f "$self" ] && [ -w "$self" ] || { echo "Cannot write $self" >&2; return 1; }
+    new=$(mktemp "$self.XXXXXX") || return 1
+    trap 'rm -f "$new"' EXIT
+    remote "cat $SOURCE" > "$new" || { echo "Could not fetch $SOURCE from $B20E" >&2; return 1; }
+    if [ "$(head -1 "$new")" != "#!/bin/sh" ] || ! grep -q '^# b20e-link - ' "$new" || ! sh -n "$new" 2>/dev/null; then
+        echo "The copy on $B20E does not look like b20e-link; nothing changed." >&2; return 1
+    fi
+    if cmp -s "$self" "$new"; then echo "Already up to date."; return 0; fi
+    n=$(diff "$self" "$new" | grep -c '^[<>]')
+    chmod 755 "$new" && mv "$new" "$self" || return 1
+    trap - EXIT
+    echo "Updated $self ($n lines changed)."
+}
 
 lan_ip() {
     ifc=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')
@@ -45,9 +108,17 @@ case "${1:-on}" in
         ip=$(lan_ip)
         [ -n "$ip" ] || { echo "No network address found on this Mac" >&2; exit 1; }
         echo "Asking $B20E to connect to $ip..."
-        remote "$LINK connect $ip"
+        remote "$LINK connect $ip" || exit
+        pid=$(secure_pid)
+        if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+            echo
+            echo "Note: the keyboard will not reach the B20E until this is fixed:"
+            keys </dev/null
+        fi
         ;;
     off)    remote "$LINK stop" ;;
     status) remote "$LINK status" ;;
-    *)      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    keys)   keys ;;
+    update) update ;;
+    *)      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

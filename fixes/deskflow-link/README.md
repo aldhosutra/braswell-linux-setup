@@ -15,6 +15,7 @@ Both can be installed together; `b20e-link` replaces a running watcher.
 ```
 sudo apt install deskflow openssh-server
 cp deskflow-link ~/.local/bin/
+mkdir -p ~/.local/share/deskflow-link && cp b20e-link ~/.local/share/deskflow-link/   # the Mac updates from here
 ```
 
 Open the Deskflow window once, set it to client, connect to the Mac and accept its fingerprint. Then close the
@@ -31,13 +32,22 @@ Deskflow set up as server; Remote Login not needed on the Mac.
 [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
 ssh-copy-id you@your-pc               # password once; after that b20e-link runs without one
 mkdir -p ~/bin ~/.config
-cp b20e-link ~/bin/                   # or: scp you@your-pc:path/to/b20e-link ~/bin/
+scp you@your-pc:.local/share/deskflow-link/b20e-link ~/bin/
 echo you@your-pc > ~/.config/b20e-link
 grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 ```
 
 `b20e-link` connects (it opens Deskflow if needed and waits for its server), `b20e-link off` disconnects,
-`b20e-link status` shows this PC's side. Run it again after the Mac wakes from sleep or this PC reboots.
+`b20e-link status` shows this PC's side, and `b20e-link update` replaces the Mac's copy with the one in
+`~/.local/share/deskflow-link/` on this PC (it checks the download first and keeps the old copy if it looks wrong). Run it again after the Mac wakes from sleep or this PC reboots.
+
+## "Application is blocking the keyboard"
+
+That is macOS Secure Input: while one app holds it, no other program sees the keyboard, Deskflow included. It is a
+security feature, so it cannot be bypassed. `b20e-link keys` names the app and says how to free it (it can also quit
+the app, after asking), and `b20e-link` warns about it when connecting. Usual causes: a password field that has
+focus; **Secure Keyboard Entry** in the Terminal or iTerm2 menu, which blocks whenever that window is in front; and
+`loginwindow` keeping it after an unlock, cleared by locking the screen (Control-Command-Q) and unlocking again.
 
 ## How it works
 
@@ -54,4 +64,4 @@ grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 
 On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-Fi), 2026-12-02: the watcher at boot,
 every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
-**Not yet tested:** `b20e-link` on the Mac, and `connect` ending by itself after the Mac sleeps.
+**Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), and `connect` ending by itself after the Mac sleeps.
