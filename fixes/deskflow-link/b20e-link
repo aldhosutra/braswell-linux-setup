@@ -4,9 +4,10 @@
 # while it is connected and stops by itself when the link goes away.
 #
 #   b20e-link          connect and keep this window as the keyboard; Control-] disconnects
-#   b20e-link start    connect in the background and return
-#   b20e-link stop     disconnect
-#   b20e-link status   show the B20E side
+#   b20e-link start    connect in the background and return; if that fails, keep retrying
+#                      quietly in the background (5 s, then up to once a minute) until it works
+#   b20e-link stop     disconnect, and stop any background retrying
+#   b20e-link status   show the B20E side, and any background retrying
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
 #   b20e-link type     only the keyboard window, without connecting or disconnecting Deskflow
 #   b20e-link update   replace this script with the copy kept on the B20E
@@ -28,8 +29,20 @@ if [ -z "$B20E" ]; then
     exit 1
 fi
 
+STATE="${TMPDIR:-/tmp}/b20e-link.$(id -u)"   # .pid and .log of the background retrying
+
 remote() { ssh -o ConnectTimeout=8 "$B20E" "$@"; }
 listening() { nc -z -G 2 127.0.0.1 "$PORT" >/dev/null 2>&1; }
+# Does the Mac's Deskflow server have a client connected? A local check, no network traffic.
+served() { netstat -an -p tcp 2>/dev/null | grep -q "\.$PORT[[:space:]].*ESTABLISHED"; }
+
+# Is "start" retrying in the background? Sets $rpid.
+retrying() { rpid=$(cat "$STATE.pid" 2>/dev/null) && [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; }
+cancel_retry() {
+    retrying || return 0
+    kill "$rpid" 2>/dev/null; rm -f "$STATE.pid"
+    echo "Stopped retrying in the background."
+}
 
 # macOS Secure Input: while an app holds it, no other program (Deskflow too) sees the keyboard.
 secure_pid() {
@@ -140,6 +153,7 @@ countdown() {
 # Foreground session: link, then stay open as the keyboard window. Ending it disconnects.
 # Anything that fails (B20E unreachable, ssh dropped, Deskflow not up) is retried until Control-C.
 session() {
+    cancel_retry >/dev/null
     linked=0
     trap 'echo; if [ "$linked" = 1 ]; then echo "Disconnecting..."; ssh -o ConnectTimeout=3 "$B20E" "$LINK stop" >/dev/null 2>&1; fi; exit 0' INT HUP TERM
     delay=3
@@ -166,22 +180,67 @@ session() {
     remote "$LINK stop"
 }
 
-background() {
-        link_on || exit
+start() {
+    cancel_retry >/dev/null
+    if link_on; then
         if blocked; then
             echo
             echo "Note: the keyboard will not reach the B20E until this is fixed:"
             keys </dev/null
         fi
+        return 0
+    fi
+    nohup sh "$0" _retry </dev/null >"$STATE.log" 2>&1 &
+    echo $! > "$STATE.pid"                              # nohup execs sh, so this is the retrier
+    echo "Retrying in the background until it connects (5 s at first, then once a minute)."
+    echo "b20e-link status shows how it is going; b20e-link stop cancels it."
+}
+
+# The background retrying behind "start". Kept light: while the B20E is away, each try is
+# one TCP check of its SSH port (no login); the wait grows from 5 s to 60 s.
+retry_loop() {
+    trap 'rm -f "$STATE.pid"' EXIT
+    trap 'kill $! 2>/dev/null; exit 0' INT TERM
+    say() { echo "$(date '+%H:%M:%S') $*"; }
+    nap() { sleep "$1" & wait $!; }                     # a wait that "stop" can interrupt at once
+    # The real host and port behind the SSH address (it may be an alias in ~/.ssh/config).
+    set -- $(ssh -G "$B20E" 2>/dev/null | awk '$1 == "hostname" {h = $2} $1 == "port" {p = $2} END {print h, p}')
+    host=${1:-${B20E#*@}} sshport=${2:-22}
+    delay=5
+    say "Started; first try in ${delay}s"
+    while :; do
+        nap "$delay"
+        if served; then say "Connected."; exit 0; fi       # e.g. a b20e-link session linked meanwhile
+        if ! listening; then
+            open -ga Deskflow >/dev/null 2>&1; nap 5
+        fi
+        if ! listening; then say "Deskflow's server is not listening on port $PORT"
+        elif ! nc -z -G 3 "$host" "$sshport" >/dev/null 2>&1; then say "$host is not reachable"
+        elif ! ip=$(lan_ip) || [ -z "$ip" ]; then say "No network address on this Mac"
+        elif ! remote "$LINK connect $ip" >/dev/null 2>&1; then say "$B20E did not accept the connect request"
+        else
+            n=0
+            until served || [ "$n" -ge 10 ]; do nap 2; n=$((n + 1)); done
+            if served; then say "Connected."; exit 0; fi
+            say "$B20E did not link up"
+        fi
+        delay=$((delay * 2)); [ "$delay" -gt 60 ] && delay=60
+        say "Next try in ${delay}s"
+    done
 }
 
 case "${1:-}" in
     "")
         if [ -t 0 ]; then session
-        else echo "No terminal here, so connecting in the background (b20e-link start)."; background; fi ;;
-    start)  background ;;
-    stop)   remote "$LINK stop" ;;
-    status) remote "$LINK status" ;;
+        else echo "No terminal here, so connecting in the background (b20e-link start)."; start; fi ;;
+    start)  start ;;
+    stop)   cancel_retry; remote "$LINK stop" ;;
+    status)
+        if retrying; then
+            echo "Retrying in the background (pid $rpid); last: $(tail -1 "$STATE.log" 2>/dev/null)"
+        fi
+        remote "$LINK status" ;;
+    _retry) retry_loop ;;
     keys)   keys ;;
     type)
         [ -t 0 ] || { echo "Run b20e-link type in a Terminal window." >&2; exit 1; }

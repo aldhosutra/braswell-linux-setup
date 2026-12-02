@@ -48,9 +48,9 @@ automation, say), it connects in the background instead.
 | Command | What it does |
 |---|---|
 | `b20e-link` | connect and stay open as the keyboard window; ending it disconnects |
-| `b20e-link start` | connect in the background and return |
-| `b20e-link stop` | disconnect |
-| `b20e-link status` | this PC's side of the link |
+| `b20e-link start` | connect in the background and return; if that fails, keep retrying in the background until it connects |
+| `b20e-link stop` | disconnect, and stop any background retrying |
+| `b20e-link status` | this PC's side of the link, and any background retrying |
 | `b20e-link keys` | which Mac app is blocking the keyboard, and how to free it |
 | `b20e-link type` | only the keyboard window; leaves Deskflow as it is |
 | `b20e-link update` | replace the Mac's copy with the one in `~/.local/share/deskflow-link/` on this PC (checks the download first and keeps the old copy if it looks wrong) |
@@ -91,6 +91,9 @@ Limits, because a terminal only sees characters, not keys:
   programs is the expensive part). Every 60 s it also tries the `.local` name, then the Mac's LAN address as listed by
   Tailscale (`tailscale debug netmap`, needs `sudo tailscale set --operator=$USER`; only the address on this PC's own
   subnet is used). Deskflow traffic always goes over the LAN, never through Tailscale, whose relays add lag.
+- `b20e-link start`'s background retrying is kept light on the Mac: the wait grows from 5 s to 60 s, and while this PC
+  is away each try is one TCP check of its SSH port (no login). It ends once the Mac's Deskflow server has a client
+  (read from `netstat`, no network traffic). Its log is `$TMPDIR/b20e-link.<uid>.log`.
 - It refuses to start next to the Deskflow window. `deskflow-link status` and `deskflow-link log` show what happened,
   including why it is not connecting.
 
@@ -100,4 +103,4 @@ On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-
 every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
 `deskflow-type`: the key parser with tests, a run in a real terminal, and xdotool's ASCII and control key names against an xterm on the
 B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link` (keyboard window) and `type`
-end to end (the session's connect, retry and disconnect steps only with stand-ins), and `connect` ending by itself after the Mac sleeps.
+end to end (the session's connect, retry and disconnect steps, and `start`'s background retrying, only with stand-ins), and `connect` ending by itself after the Mac sleeps.
