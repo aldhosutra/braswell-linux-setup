@@ -90,5 +90,5 @@ Limits, because a terminal only sees characters, not keys:
 On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-Fi), 2026-12-02: the watcher at boot,
 every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
 `deskflow-type`: the key parser with tests, a run in a real terminal, and xdotool's ASCII and control key names against an xterm on the
-B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link type` end
-to end, and `connect` ending by itself after the Mac sleeps.
+B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link start` and `type`
+end to end (the session's connect, retry and disconnect steps only with stand-ins), and `connect` ending by itself after the Mac sleeps.
