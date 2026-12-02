@@ -17,6 +17,8 @@ apply, refuses when unsure, and can be undone.
 | [gp200-gamepad](fixes/gp200-gamepad/README.md) | Bluetooth pad connects but does nothing | manual: you own a NYK Rogue GP200 |
 | [waydroid-x11](fixes/waydroid-x11/README.md) | Want Android games on an X11 desktop | manual: your choice, has security trade-offs |
 | steam-sd-mount | Steam SD card not mounted at boot | exactly one ext4 partition labelled `SteamSD` |
+| [deskflow-link](fixes/deskflow-link/README.md) | Want a Mac's keyboard and mouse on this PC | manual: optional |
+| [vnc-tailscale](fixes/vnc-tailscale/README.md) | Want to see this desktop from another computer | manual: optional, needs Tailscale |
 
 **Reinstalling?** Follow [docs/fresh-install.md](docs/fresh-install.md). Games: [docs/steam.md](docs/steam.md).
 
@@ -29,7 +31,7 @@ sudo ./setup undo clock-utc           # reverts only what this tool recorded
 ```
 
 The HDMI fix is `manual` on purpose: it needs reboots and someone watching the screen. The gamepad is `manual`
-because it cannot be told from a real Xbox pad, and Waydroid because it is optional. The check cannot see a Windows
+because it cannot be told from a real Xbox pad, and Waydroid, Deskflow and VNC because they are optional. The check cannot see a Windows
 disk that is unplugged, or a drive you attach later.
 
 ## Scope and status

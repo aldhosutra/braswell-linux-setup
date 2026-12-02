@@ -1,0 +1,275 @@
+#!/bin/bash
+# deskflow-link - run this PC as a Deskflow client of another computer, only while
+# that computer is there. Two ways to use it:
+#   connect HOST   no polling: connect now, stop when the link goes away. The
+#                  server side starts this over SSH (see b20e-link).
+#   start HOST     a light watcher (autostart) that connects when HOST shows up.
+# HOST is the server's name or IP, e.g. my-mac.local. See README.md.
+set -u
+DEFAULT_INTERVAL=5      # seconds between polls
+MAX_MISSES=3            # stop the client after this many checks without a connection
+
+UNIT="${DESKFLOW_UNIT:-deskflow-link}"
+TEST="${DESKFLOW_TEST:-0}"
+CORE="${DESKFLOW_CORE:-/usr/bin/deskflow-core}"
+BASE="$HOME/.config/Deskflow/Deskflow.conf"
+CONF="$HOME/.config/Deskflow/$UNIT.conf"   # same folder, so TLS trust is shared
+LASTIP="$HOME/.config/Deskflow/$UNIT.last-ip"   # LAN address that last worked; tried when mDNS fails
+AUTOSTART="$HOME/.config/autostart/$UNIT.desktop"
+SELF="$(readlink -f "$0")"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# Always the box's own screen, even if SSH X11 forwarding set DISPLAY.
+XDISPLAY="${DESKFLOW_DISPLAY:-:0}"
+XAUTH="$HOME/.Xauthority"
+
+die() { echo "deskflow-link: $*" >&2; exit 1; }
+active() { systemctl --user is-active --quiet "$UNIT"; }
+have_desktop() { local n="${XDISPLAY#*:}"; [ -S "/tmp/.X11-unix/X${n%%.*}" ]; }
+foreign_core() { [ "$TEST" = 0 ] && { pgrep -u "$(id -u)" -x deskflow || pgrep -u "$(id -u)" -x deskflow-core; } >/dev/null; }
+
+usage() {
+    cat <<USAGE
+deskflow-link [start] [-f] [-i SEC] HOST
+                             watch for the server and connect when it is up
+                             -i  seconds between polls (default $DEFAULT_INTERVAL)
+                             -f  replace a running Deskflow window
+deskflow-link connect HOST   connect once now, no polling; ends when the link goes away
+                             (what the Mac's b20e-link script runs)
+deskflow-link stop           stop watching and disconnect
+deskflow-link status         show state and recent log
+deskflow-link log            follow the log
+deskflow-link autostart on [-i SEC] HOST
+deskflow-link autostart off
+deskflow-link autostart      show whether it starts at login
+USAGE
+}
+
+FORCE=0; HOST=""; INTERVAL="$DEFAULT_INTERVAL"
+parse() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f) FORCE=1 ;;
+            -i) [ $# -ge 2 ] || die "-i needs a number of seconds"; INTERVAL="$2"; shift ;;
+            -*) usage; exit 1 ;;
+            *)  HOST="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$HOST" ] || die "give the server's name, e.g.: deskflow-link start my-mac.local"
+    [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad host: $HOST"
+    [[ "$INTERVAL" =~ ^[1-9][0-9]{0,3}$ ]] || die "bad interval: $INTERVAL"
+}
+
+start() {
+    parse "$@"
+    prepare
+    systemctl --user reset-failed "$UNIT" 2>/dev/null
+    systemd-run --user --quiet --collect --unit="$UNIT" \
+        -p Restart=always -p RestartSec=5 -p StartLimitIntervalSec=0 \
+        -E DISPLAY="$XDISPLAY" -E XAUTHORITY="$XAUTH" -E DESKFLOW_DISPLAY="$XDISPLAY" \
+        -E DESKFLOW_UNIT="$UNIT" -E DESKFLOW_TEST="$TEST" -E DESKFLOW_CORE="$CORE" \
+        "$SELF" _watch "$HOST" "$INTERVAL" || die "could not start"
+    echo "Watching for $HOST every ${INTERVAL}s (check with: deskflow-link status)"
+}
+
+# Checks and config shared by start and connect.
+prepare() {
+    [ -x "$CORE" ] || die "$CORE not found"
+    [ -f "$BASE" ] || die "$BASE not found; set up Deskflow once first"
+    have_desktop || die "no desktop on $XDISPLAY (not logged in yet?)"
+
+    active && systemctl --user stop "$UNIT"
+    if foreign_core; then
+        [ "$FORCE" = 1 ] || die "Deskflow is already running from its window. Use: deskflow-link start -f"
+        pkill -u "$(id -u)" -x deskflow; sleep 1
+        pkill -u "$(id -u)" -x deskflow-core; sleep 1
+    fi
+
+    awk -v h="$HOST" '/^remoteHost=/{next} {print} /^\[client\]/{print "remoteHost=" h}' "$BASE" > "$CONF" || die "cannot write $CONF"
+    grep -q '^remoteHost=' "$CONF" || printf '\n[client]\nremoteHost=%s\n' "$HOST" >> "$CONF"
+    systemctl --user reset-failed "$UNIT" 2>/dev/null
+}
+
+# Ask Tailscale which LAN address the Mac advertises, keeping only one that is
+# on one of this box's own LAN subnets. Only used when the .local name fails.
+ts_lan_ip() {
+    command -v tailscale >/dev/null || return 1
+    local peer="${DESKFLOW_TS_PEER:-${HOST%.local}}"; peer="${peer,,}"
+    # netmap fields are sorted, so a peer's "Endpoints" come just before its "Name".
+    timeout 5 tailscale debug netmap 2>/dev/null | awk -v peer="$peer" -v nets="$(ip -4 -o addr show scope global | awk '$2 !~ /^(tailscale|docker|br-|veth|virbr)/ {printf "%s ", $4}')" '
+        function num(a,  o) { split(a, o, "."); return ((o[1]*256 + o[2])*256 + o[3])*256 + o[4] }
+        BEGIN { n = split(nets, N, " ") }
+        /"Endpoints": \[/ { inep = 1; eps = ""; next }
+        inep && /^[ \t]*\],?$/ { inep = 0; next }
+        inep             { gsub(/[" ,\t]/, ""); eps = eps " " $0; next }
+        /"Name": "/ {
+            name = $0; sub(/.*"Name": "/, "", name); sub(/[.].*/, "", name)
+            if (tolower(name) == peer) {
+                m = split(eps, E, " ")
+                for (i = 1; i <= m; i++) {
+                    if (E[i] !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:/) continue
+                    ip = E[i]; sub(/:.*/, "", ip)
+                    for (j = 1; j <= n; j++) {
+                        split(N[j], c, "/"); d = 2 ^ (32 - c[2])
+                        if (int(num(ip) / d) == int(num(c[1]) / d)) { print ip; exit }
+                    }
+                }
+            }
+            eps = ""
+        }'
+}
+
+# Runs inside the systemd unit. Kept cheap for when the Mac is not around:
+# every poll is one short TCP check of the Mac's saved LAN IP; the slower
+# lookups (.local name, then Tailscale) run only every DISCOVER_EVERY polls.
+DISCOVER_EVERY=12       # polls between lookups (12 x 5s = 60s)
+setup_unit() {
+    port="$(sed -n '/^\[core\]/,/^\[/s/^port=//p' "$CONF" | head -1)"; port="${port:-24800}"
+    extra=(); [ "$TEST" = 0 ] || extra=(--new-instance)
+    exec {nap}<> <(:)                       # lets "read -t" wait without starting sleep
+    pause() { read -rt "$1" -u "$nap" _ || :; }
+    # TCP check in a forked subshell (no new program to load), given up after ~2s.
+    open() {
+        ( exec 3<>"/dev/tcp/$1/$port" ) 2>/dev/null & local p=$! i
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$p" 2>/dev/null || { wait "$p"; return; }
+            pause 0.2
+        done
+        kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 1
+    }
+    # Is there an established TCP connection to the server port? Read from /proc, no programs.
+    hexport="$(printf '%04X' "$port")"
+    linked() {
+        local _sl _l r st _x
+        while read -r _sl _l r st _x; do
+            [ "$st" = 01 ] && [ "${r##*:}" = "$hexport" ] && return 0
+        done < /proc/net/tcp
+        return 1
+    }
+    # Run the client against $1 until the connection is gone. Returns 1 if it never connected.
+    run_client() {
+        local core misses=0 connected=0
+        if foreign_core; then echo "Deskflow window is running, not starting the client"; return 1; fi
+        sed -i "s/^remoteHost=.*/remoteHost=$1/" "$CONF"
+        echo "server is up at $1, starting client"
+        "$CORE" client "${extra[@]}" --settings "$CONF" & core=$!
+        while [ "$misses" -lt "$MAX_MISSES" ] && kill -0 "$core" 2>/dev/null; do
+            pause $(( connected ? INTERVAL * 3 : INTERVAL ))   # check less often once connected
+            if linked; then misses=0; connected=1; else misses=$((misses + 1)); fi
+        done
+        kill "$core" 2>/dev/null
+        for _ in 1 2 3; do kill -0 "$core" 2>/dev/null || break; pause 1; done
+        kill -KILL "$core" 2>/dev/null
+        wait "$core" 2>/dev/null
+        if [ "$connected" = 1 ]; then echo "connection lost, client stopped"; return 0; fi
+        echo "client could not connect, stopped"; return 1
+    }
+}
+
+# Polling mode (autostart): look for the server and connect when it shows up.
+watch() {
+    HOST="$1"; INTERVAL="$2"
+    local port nap extra hexport h ip up why last="" tick=0
+    setup_unit
+    echo "waiting for $HOST port $port"
+    while :; do
+        up=""; why=""; ip=""
+        [ -r "$LASTIP" ] && read -r ip < "$LASTIP"
+        [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip=""
+        if ! have_desktop; then why="no desktop"
+        elif [ -n "$ip" ] && open "$ip"; then up="$ip"
+        elif [ $((tick % DISCOVER_EVERY)) = 0 ]; then
+            why="${ip:+$ip (saved): no answer; }"
+            if ! getent hosts "$HOST" >/dev/null; then why+="$HOST: name not found; "
+            elif open "$HOST"; then up="$HOST"
+            else why+="$HOST: port closed; "; fi
+            if [ -z "$up" ]; then
+                h="$(ts_lan_ip)"
+                if [ -z "$h" ]; then why+="tailscale: no LAN address; "
+                elif [ "$h" != "$ip" ] && open "$h"; then up="$h"
+                else why+="$h (tailscale): no answer; "; fi
+            fi
+        fi
+        if [ -z "$up" ]; then
+            [ -n "$why" ] && [ "$why" != "$last" ] && echo "not connecting: $why" && last="$why"
+            tick=$((tick + 1)); pause "$INTERVAL"; continue
+        fi
+        last=""; tick=0
+        if [ "$up" = "$HOST" ]; then h="$(getent ahostsv4 "$HOST" | awk 'NR==1{print $1}')"; else h="$up"; fi
+        [ -n "$h" ] && [ "$h" != "$ip" ] && printf '%s\n' "$h" > "$LASTIP"
+        run_client "$up" || { echo "trying again in 30s"; pause 30; }
+    done
+}
+
+# Connect mode (started from the Mac): no polling. Connect once, exit when the link is gone.
+once() {
+    HOST="$1"; INTERVAL="$DEFAULT_INTERVAL"
+    local port nap extra hexport i
+    setup_unit
+    for i in 1 2 3 4 5 6; do open "$HOST" && break; [ "$i" = 6 ] && { echo "no Deskflow server at $HOST:$port, giving up"; exit 1; }; pause 2; done
+    [[ "$HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && printf '%s\n' "$HOST" > "$LASTIP"
+    run_client "$HOST"
+}
+
+connect() {
+    [ $# = 1 ] || die "usage: deskflow-link connect HOST"
+    HOST="$1"; [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad host: $HOST"
+    prepare
+    systemd-run --user --quiet --collect --unit="$UNIT" \
+        -E DISPLAY="$XDISPLAY" -E XAUTHORITY="$XAUTH" -E DESKFLOW_DISPLAY="$XDISPLAY" \
+        -E DESKFLOW_UNIT="$UNIT" -E DESKFLOW_TEST="$TEST" -E DESKFLOW_CORE="$CORE" \
+        "$SELF" _once "$HOST" || die "could not start"
+    echo "Connecting to $HOST (stops by itself when the link goes away)"
+}
+
+autostart() {
+    case "${1:-status}" in
+        on) shift; parse "$@"
+            mkdir -p "${AUTOSTART%/*}"
+            cat > "$AUTOSTART" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Deskflow Link
+Comment=Connect to the Deskflow server when it is up
+Exec="$SELF" start -i $INTERVAL $HOST
+Terminal=false
+DESK
+            echo "Autostart is on ($HOST, every ${INTERVAL}s)."
+            [ ! -e "$HOME/.config/autostart/deskflow.desktop" ] ||
+                echo "Note: the Deskflow window also autostarts; remove ~/.config/autostart/deskflow.desktop" ;;
+        off) rm -f "$AUTOSTART"; echo "Autostart is off. (A running watcher keeps running; use: deskflow-link stop)" ;;
+        status) if [ ! -e "$AUTOSTART" ]; then echo "Autostart: off"
+                elif grep -qi '^Hidden=true' "$AUTOSTART"; then echo "Autostart: off (disabled in XFCE settings)"
+                else echo "Autostart: on"; fi ;;
+        *) usage; exit 1 ;;
+    esac
+}
+
+status() {
+    if active; then
+        local pid up="waiting for the server"
+        pid="$(systemctl --user show "$UNIT" -p MainPID --value)"
+        pgrep -P "$pid" -x deskflow-core >/dev/null && up="client running"
+        local mode="Watcher on"
+        systemctl --user show "$UNIT" -p ExecStart --value | grep -q _once && mode="Connected from the Mac"
+        echo "$mode, $up, host: $(sed -n 's/^remoteHost=//p' "$CONF")"
+        journalctl --user -u "$UNIT" -n 8 --no-pager -o cat
+    elif pgrep -u "$(id -u)" -x deskflow >/dev/null; then echo "Running from the Deskflow window."
+    else echo "Not running."; fi
+    autostart status
+}
+
+case "${1:-start}" in
+    start)     shift $(( $# > 0 )); start "$@" ;;
+    stop)      if active; then systemctl --user stop "$UNIT" && echo "Stopped."
+               else echo "Not running through deskflow-link."; fi ;;
+    status)    status ;;
+    log)       exec journalctl --user -u "$UNIT" -f -o cat ;;
+    autostart) shift; autostart "$@" ;;
+    _watch)    shift; watch "$@" ;;
+    connect)   shift; connect "$@" ;;
+    _once)     shift; once "$@" ;;
+    -h|--help|help) usage ;;
+    *)         start "$@" ;;
+esac

@@ -1,0 +1,11 @@
+[Unit]
+Description=Share the desktop over VNC (localhost only, reached through Tailscale)
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/x11vnc -display :0 -auth %h/.Xauthority -localhost -rfbport 5900 -no6 -rfbauth %h/.vnc/passwd -forever -shared -repeat -noncache
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

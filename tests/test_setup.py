@@ -22,6 +22,8 @@ sd = load("fixes/steam-sd-mount/fix.py", "fsd")
 pad = load("fixes/gp200-gamepad/fix.py", "fpad")
 way = load("fixes/waydroid-x11/fix.py", "fway")
 hdmi = load("fixes/hdmi-ghost-edp/fix.py", "fhdmi")
+desk = load("fixes/deskflow-link/fix.py", "fdesk")
+vnc = load("fixes/vnc-tailscale/fix.py", "fvnc")
 
 
 class Base(unittest.TestCase):
@@ -430,6 +432,70 @@ class Waydroid(Base):
         c.record("waydroid-x11", {"files": ["/etc/passwd"]})
         with self.assertRaises(c.Refuse):
             t.undo()
+
+
+class Remote(Base):
+    NETMAP = """{
+\t"Peers": [
+\t\t{
+\t\t\t"Endpoints": [
+\t\t\t\t"203.0.113.9:41641",
+\t\t\t\t"[2001:db8::1]:41641",
+\t\t\t\t"10.9.0.2:41641"
+\t\t\t],
+\t\t\t"Name": "other-mac.example.ts.net."
+\t\t},
+\t\t{
+\t\t\t"Endpoints": [
+\t\t\t\t"203.0.113.7:41641",
+\t\t\t\t"[2001:db8::7]:41641",
+\t\t\t\t"192.168.97.0:41641",
+\t\t\t\t"10.9.0.7:41641"
+\t\t\t],
+\t\t\t"Name": "test-mac.example.ts.net."
+\t\t}
+\t]
+}
+"""
+
+    def test_never_automatic(self):
+        for m in (desk, vnc):
+            self.assertEqual(self.st(m), "manual")
+            for f in (m.apply, m.undo):
+                with self.assertRaises(c.Refuse):
+                    f()
+
+    def sh(self, script, env=None):
+        import subprocess
+        bin_ = os.path.join(self.r, "bin")
+        os.makedirs(bin_, exist_ok=True)
+        for name, body in (("tailscale", "cat '%s/netmap'" % self.r),
+                           ("ip", "echo '2: wlan0    inet 10.9.0.5/24 brd 10.9.0.255'; "
+                                  "echo '3: tailscale0    inet 100.64.0.5/32'")):
+            with open(os.path.join(bin_, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        with open(os.path.join(self.r, "netmap"), "w") as f:
+            f.write(self.NETMAP)
+        e = dict(os.environ, PATH=bin_ + ":" + os.environ["PATH"], HOME=self.r, **(env or {}))
+        return subprocess.run(["bash", "-c", script], env=e, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def lookup(self, host):
+        tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
+        return self.sh("HOST=%s; source <(sed -n '/^ts_lan_ip()/,/^}/p' '%s'); ts_lan_ip" % (host, tool)).stdout.strip()
+
+    def test_tailscale_lookup_picks_own_subnet(self):
+        self.assertEqual(self.lookup("Test-Mac.local"), "10.9.0.7")
+        self.assertEqual(self.lookup("other-mac"), "10.9.0.2")
+        self.assertEqual(self.lookup("missing.local"), "")
+
+    def test_needs_a_host_and_rejects_bad_ones(self):
+        tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
+        for args in ("start", "connect", "connect 'x;rm'", "start 'a b'"):
+            r = self.sh("%s %s" % (tool, args))
+            self.assertNotEqual(r.returncode, 0, args)
+        self.assertIn("give the server's name", self.sh(tool + " start").stdout)
 
 
 if __name__ == "__main__":

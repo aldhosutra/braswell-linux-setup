@@ -6,7 +6,7 @@ Read README.md first. This repository contains independent fixes; each one decid
 
 - **Never bypass a refusal.** Do not edit checks, constants, records or state files to make a machine pass. If
   something refuses, report the reason and stop.
-- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`/`restore`, gamepad `install`, every `waydroid-setup` command, and every reboot. Never reboot without a yes.
+- **Ask the user before** every `apply`, `undo`, HDMI `dump`/`test`/`restore`, gamepad `install`, every `waydroid-setup` command, every `deskflow-link` or Tailscale change, and every reboot. Never reboot without a yes.
 - The HDMI fix can black out a device with a real built-in screen. Say that the screen may be dark and that unsaved
   work will be lost. Only the user can see the picture; never run `confirm` on a guess.
 - Never ask for a password. Use `pkexec` (desktop pop-up) or have the user run the `sudo` command.

@@ -23,6 +23,12 @@ TV connected by HDMI. Tested 2026-12-01 on MX Linux 25.3 Xfce (Debian 13), syste
 Waydroid 1.6.3 in nested Weston: OpenGL ES 3.2 on the HD 405, network, Play Store, sound, full screen and gamepad work.
 Details, games and limits: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md).
 
+## Remote access, 2026-12-02
+
+Tailscale, VNC through `tailscale serve`, and the Deskflow watcher all came back by themselves after reboots. The watcher
+once took about 5 minutes to connect although Wi-Fi was up; the cause was not found (Mac asleep, or `.local` not
+resolving), which led to the Tailscale lookup and the failure log. See [fixes/deskflow-link](../fixes/deskflow-link/README.md).
+
 ## How the display fault was found
 
 1. `nomodeset` explained the missing acceleration, modes and HDMI audio together.
@@ -43,4 +49,4 @@ Details, games and limits: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md)
 ## Not tested
 
 Suspend, Ethernet, a kernel update after the fix, and this repository's
-`apply`/`undo`, `gp200-setup`, `waydroid-setup`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.
+`apply`/`undo`, `gp200-setup`, `waydroid-setup`, `b20e-link`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.

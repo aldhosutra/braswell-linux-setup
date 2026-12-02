@@ -1,0 +1,57 @@
+# deskflow-link
+
+Use a Mac's keyboard and mouse on this PC with [Deskflow](https://github.com/deskflow/deskflow): the Mac is the
+server, this PC the client. Made for a PC that often runs with no Mac around, so it costs next to nothing then.
+
+| Mode | How it starts | Cost while no Mac is around |
+|---|---|---|
+| **Manual** (recommended) | `b20e-link` on the Mac, over SSH | none: nothing runs |
+| Watcher | at login, `deskflow-link autostart on HOST` | about 0.16 s CPU per minute on a J3710 |
+
+Both can be installed together; `b20e-link` replaces a running watcher.
+
+## On this PC
+
+```
+sudo apt install deskflow openssh-server
+cp deskflow-link ~/.local/bin/
+```
+
+Open the Deskflow window once, set it to client, connect to the Mac and accept its fingerprint. Then close the
+window (it must not run next to `deskflow-link`). `deskflow-link` copies that configuration and its TLS trust.
+
+Optional watcher: `deskflow-link autostart on my-mac.local` (from the next login), `deskflow-link start my-mac.local`
+(now). Turn it off with `deskflow-link autostart off` and `deskflow-link stop`.
+
+## On the Mac
+
+Deskflow set up as server; Remote Login not needed on the Mac.
+
+```
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
+ssh-copy-id you@your-pc               # password once; after that b20e-link runs without one
+mkdir -p ~/bin ~/.config
+cp b20e-link ~/bin/                   # or: scp you@your-pc:path/to/b20e-link ~/bin/
+echo you@your-pc > ~/.config/b20e-link
+grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
+```
+
+`b20e-link` connects (it opens Deskflow if needed and waits for its server), `b20e-link off` disconnects,
+`b20e-link status` shows this PC's side. Run it again after the Mac wakes from sleep or this PC reboots.
+
+## How it works
+
+- `connect IP` starts `deskflow-core client` directly. Every 15 s it reads `/proc/net/tcp` (no programs started);
+  about 45 s after the link is gone, the client stops and nothing is left running.
+- The watcher does one TCP check of the Mac's last-known LAN IP every 5 s, in a forked shell (on a J3710, starting
+  programs is the expensive part). Every 60 s it also tries the `.local` name, then the Mac's LAN address as listed by
+  Tailscale (`tailscale debug netmap`, needs `sudo tailscale set --operator=$USER`; only the address on this PC's own
+  subnet is used). Deskflow traffic always goes over the LAN, never through Tailscale, whose relays add lag.
+- It refuses to start next to the Deskflow window. `deskflow-link status` and `deskflow-link log` show what happened,
+  including why it is not connecting.
+
+## Tested
+
+On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-Fi), 2026-12-02: the watcher at boot,
+every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
+**Not yet tested:** `b20e-link` on the Mac, and `connect` ending by itself after the Mac sleeps.
