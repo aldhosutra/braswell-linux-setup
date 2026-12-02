@@ -37,10 +37,18 @@ echo you@your-pc > ~/.config/b20e-link
 grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 ```
 
-`b20e-link` connects (it opens Deskflow if needed and waits for its server; if this PC is already connected to the
-Mac, it leaves the link alone), `b20e-link off` (or `stop`, `unlink`) disconnects,
-`b20e-link status` shows this PC's side, and `b20e-link update` replaces the Mac's copy with the one in
-`~/.local/share/deskflow-link/` on this PC (it checks the download first and keeps the old copy if it looks wrong). Run it again after the Mac wakes from sleep or this PC reboots.
+**`b20e-link start`** is the easy way: it connects (opening Deskflow if needed and waiting for its server), then
+stays open as the keyboard window. Keep that window in front while you use this PC: Deskflow carries the mouse, and
+whenever macOS blocks Deskflow's keyboard, the keys go through this window instead (see below). When nothing blocks,
+Deskflow takes the keys first, so nothing is typed twice. If SSH drops, it reconnects every 3 s. Control-] (or
+Control-C while it is reconnecting, or closing the window) ends the session and disconnects.
+
+Other commands: `b20e-link` connects in the background and returns; `b20e-link off` (or `stop`, `unlink`)
+disconnects; both skip work that is already done (connecting when this PC is already linked to the Mac leaves the link
+alone). `b20e-link status` shows this PC's side, `b20e-link type` opens only the keyboard window, and
+`b20e-link update` replaces the Mac's copy with the one in `~/.local/share/deskflow-link/` on this PC (it checks the
+download first and keeps the old copy if it looks wrong). Run it again after the Mac wakes from sleep or this PC
+reboots.
 
 ## "Application is blocking the keyboard"
 
@@ -50,10 +58,10 @@ the app, after asking), and `b20e-link` warns about it when connecting. Usual ca
 focus; **Secure Keyboard Entry** in the Terminal or iTerm2 menu, which blocks whenever that window is in front; and
 `loginwindow` keeping it after an unlock, cleared by locking the screen (Control-Command-Q) and unlocking again.
 
-### Fallback: `b20e-link type`
+### Fallback: the keyboard window
 
-When the blocking app cannot be closed, run `b20e-link type` in a Terminal window on the Mac and keep that window in
-front. Secure Input stops other programs from reading the keyboard, but the app in front still gets its keys, so the
+When the blocking app cannot be closed, use the window of `b20e-link start` (or `b20e-link type`, which leaves
+Deskflow as it is) and keep it in front. Secure Input stops other programs from reading the keyboard, but the app in front still gets its keys, so the
 terminal sends them over SSH and `deskflow-type` on this PC presses them with xdotool. The mouse keeps working
 through Deskflow, since Secure Input only covers the keyboard. Control-] ends it.
 

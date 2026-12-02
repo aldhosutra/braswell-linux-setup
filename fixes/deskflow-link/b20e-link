@@ -3,11 +3,12 @@
 # of this Mac, over SSH. Nothing polls on either side: the B20E's client runs only
 # while it is connected and stops by itself when the link goes away.
 #
-#   b20e-link          connect (starts Deskflow on the Mac if needed; does nothing if already connected)
+#   b20e-link start    connect and keep this window as the keyboard (recommended); Control-] disconnects
+#   b20e-link          connect in the background (starts Deskflow on the Mac if needed; skips if connected)
 #   b20e-link off      disconnect (also: stop, unlink)
 #   b20e-link status   show the B20E side
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
-#   b20e-link type     fallback while it is blocked: type on the B20E from this terminal window
+#   b20e-link type     only the keyboard window, without connecting or disconnecting Deskflow
 #   b20e-link update   replace this script with the copy kept on the B20E
 #
 # The B20E's SSH address (user@host) comes from $B20E or the file ~/.config/b20e-link.
@@ -55,7 +56,7 @@ keys() {
         *)
             echo "Usually a password field that has focus. Click out of it, or quit $name." ;;
     esac
-    echo "Or, without changing anything: run 'b20e-link type' in a Terminal window and type there."
+    echo "Or, without changing anything: use 'b20e-link start' (or 'b20e-link type') and type in its window."
     case "$app" in */Terminal.app/*|*/Terminal|*/iTerm*) return 1 ;; esac
     [ -t 0 ] || return 1
     printf 'Quit %s now? Unsaved work in it may be lost. [y/N] ' "$name"
@@ -91,39 +92,72 @@ lan_ip() {
     [ -n "$ifc" ] && ipconfig getifaddr "$ifc"
 }
 
+# Start the Deskflow server here if needed, then have the B20E connect (it skips if already connected).
+link_on() {
+    if ! listening; then
+        echo "Starting Deskflow on the Mac..."
+        open -ga Deskflow || { echo "Could not open Deskflow" >&2; return 1; }
+        i=0
+        until listening; do
+            i=$((i + 1))
+            if [ "$i" -ge 20 ]; then
+                echo "Deskflow is open but its server is not listening on port $PORT." >&2
+                echo "Start the server in the Deskflow window, then run b20e-link again." >&2
+                return 1
+            fi
+            sleep 1
+        done
+    fi
+    ip=$(lan_ip)
+    [ -n "$ip" ] || { echo "No network address found on this Mac" >&2; return 1; }
+    echo "Asking $B20E to connect to $ip..."
+    remote "$LINK connect $ip"
+}
+
+blocked() { pid=$(secure_pid); [ -n "$pid" ] && [ "$pid" != 0 ]; }
+
+# The keyboard fallback: keys typed in this window are pressed on the B20E.
+type_keys() {
+    ssh -t -e none -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$B20E" "$LINK type"
+}
+
+# Foreground session: link, then stay open as the keyboard window. Ending it disconnects.
+session() {
+    [ -t 0 ] || { echo "Run b20e-link start in a Terminal window." >&2; exit 1; }
+    link_on || exit
+    trap 'echo; echo "Disconnecting..."; remote "$LINK stop" >/dev/null 2>&1; exit 0' INT HUP TERM
+    echo
+    if blocked; then
+        echo "macOS is blocking Deskflow's keyboard right now; type in this window (b20e-link keys says why)."
+    fi
+    echo "Keep this window in front while you use the B20E: Deskflow carries the mouse, and"
+    echo "whenever macOS blocks Deskflow's keyboard, your keys go through this window instead."
+    while :; do
+        type_keys
+        [ $? = 255 ] || break                       # 255: ssh lost the connection
+        echo "Lost the connection to $B20E; trying again in 3 s (Control-C to stop)..."
+        sleep 3
+    done
+    echo "Disconnecting..."
+    remote "$LINK stop"
+}
+
 case "${1:-on}" in
     on)
-        if ! listening; then
-            echo "Starting Deskflow on the Mac..."
-            open -ga Deskflow || { echo "Could not open Deskflow" >&2; exit 1; }
-            i=0
-            until listening; do
-                i=$((i + 1))
-                if [ "$i" -ge 20 ]; then
-                    echo "Deskflow is open but its server is not listening on port $PORT." >&2
-                    echo "Start the server in the Deskflow window, then run b20e-link again." >&2
-                    exit 1
-                fi
-                sleep 1
-            done
-        fi
-        ip=$(lan_ip)
-        [ -n "$ip" ] || { echo "No network address found on this Mac" >&2; exit 1; }
-        echo "Asking $B20E to connect to $ip..."
-        remote "$LINK connect $ip" || exit
-        pid=$(secure_pid)
-        if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+        link_on || exit
+        if blocked; then
             echo
             echo "Note: the keyboard will not reach the B20E until this is fixed:"
             keys </dev/null
         fi
         ;;
+    start)  session ;;
     off|stop|unlink) remote "$LINK stop" ;;
     status) remote "$LINK status" ;;
     keys)   keys ;;
     type)
         [ -t 0 ] || { echo "Run b20e-link type in a Terminal window." >&2; exit 1; }
-        exec ssh -t -e none -o ConnectTimeout=8 "$B20E" "$LINK type" ;;
+        type_keys ;;
     update) update ;;
-    *)      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *)      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
