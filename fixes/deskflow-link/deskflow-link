@@ -214,9 +214,26 @@ once() {
     run_client "$HOST"
 }
 
+# Is our client already linked to IP? An established TCP connection to IP:port (read from /proc).
+linked_to() {
+    local ip="$1" port hex a b c d _sl _l r st _x
+    [[ "$ip" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}; d=${BASH_REMATCH[4]}
+    port="$(sed -n '/^\[core\]/,/^\[/s/^port=//p' "$CONF" 2>/dev/null | head -1)"; port="${port:-24800}"
+    hex="$(printf '%02X%02X%02X%02X:%04X' "$d" "$c" "$b" "$a" "$port")"   # /proc/net/tcp is little-endian
+    while read -r _sl _l r st _x; do
+        [ "$st" = 01 ] && [ "$r" = "$hex" ] && return 0
+    done < "${DESKFLOW_PROC_TCP:-/proc/net/tcp}"
+    return 1
+}
+
 connect() {
     [ $# = 1 ] || die "usage: deskflow-link connect HOST"
     HOST="$1"; [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad host: $HOST"
+    if active && linked_to "$HOST"; then
+        echo "Already connected to $HOST; nothing to do. (Reconnect: b20e-link off, then b20e-link)"
+        return 0
+    fi
     prepare
     systemd-run --user --quiet --collect --unit="$UNIT" \
         -E DISPLAY="$XDISPLAY" -E XAUTHORITY="$XAUTH" -E DESKFLOW_DISPLAY="$XDISPLAY" \

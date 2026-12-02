@@ -37,7 +37,8 @@ echo you@your-pc > ~/.config/b20e-link
 grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 ```
 
-`b20e-link` connects (it opens Deskflow if needed and waits for its server), `b20e-link off` disconnects,
+`b20e-link` connects (it opens Deskflow if needed and waits for its server; if this PC is already connected to the
+Mac, it leaves the link alone), `b20e-link off` (or `stop`, `unlink`) disconnects,
 `b20e-link status` shows this PC's side, and `b20e-link update` replaces the Mac's copy with the one in
 `~/.local/share/deskflow-link/` on this PC (it checks the download first and keeps the old copy if it looks wrong). Run it again after the Mac wakes from sleep or this PC reboots.
 

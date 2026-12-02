@@ -3,8 +3,8 @@
 # of this Mac, over SSH. Nothing polls on either side: the B20E's client runs only
 # while it is connected and stops by itself when the link goes away.
 #
-#   b20e-link          connect (starts Deskflow on the Mac if needed)
-#   b20e-link off      disconnect
+#   b20e-link          connect (starts Deskflow on the Mac if needed; does nothing if already connected)
+#   b20e-link off      disconnect (also: stop, unlink)
 #   b20e-link status   show the B20E side
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
 #   b20e-link type     fallback while it is blocked: type on the B20E from this terminal window
@@ -118,7 +118,7 @@ case "${1:-on}" in
             keys </dev/null
         fi
         ;;
-    off)    remote "$LINK stop" ;;
+    off|stop|unlink) remote "$LINK stop" ;;
     status) remote "$LINK status" ;;
     keys)   keys ;;
     type)

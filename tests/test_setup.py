@@ -490,6 +490,22 @@ class Remote(Base):
         self.assertEqual(self.lookup("other-mac"), "10.9.0.2")
         self.assertEqual(self.lookup("missing.local"), "")
 
+    def test_linked_to_reads_established_connections(self):
+        tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
+        with open(os.path.join(self.r, "tcp"), "w") as f:
+            f.write("  sl  local_address rem_address   st\n"
+                    "   0: 0501A8C0:A1B2 8001A8C0:60F0 01 0\n"     # 192.168.1.128:24816, established
+                    "   1: 0501A8C0:A1B3 0702A8C0:60F0 06 0\n")    # 192.168.2.7, TIME_WAIT
+        with open(os.path.join(self.r, "df.conf"), "w") as f:
+            f.write("[core]\nport=24816\n")
+        def linked(ip):
+            return self.sh("CONF='%s/df.conf'; DESKFLOW_PROC_TCP='%s/tcp'; source <(sed -n '/^linked_to()/,/^}/p' '%s'); "
+                           "linked_to %s" % (self.r, self.r, tool, ip)).returncode == 0
+        self.assertTrue(linked("192.168.1.128"))
+        self.assertFalse(linked("192.168.2.7"))
+        self.assertFalse(linked("192.168.1.12"))
+        self.assertFalse(linked("my-mac.local"))
+
     def test_needs_a_host_and_rejects_bad_ones(self):
         tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
         for args in ("start", "connect", "connect 'x;rm'", "start 'a b'"):
