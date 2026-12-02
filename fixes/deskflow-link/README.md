@@ -13,8 +13,8 @@ Both can be installed together; `b20e-link` replaces a running watcher.
 ## On this PC
 
 ```
-sudo apt install deskflow openssh-server
-cp deskflow-link ~/.local/bin/
+sudo apt install deskflow openssh-server xdotool
+cp deskflow-link deskflow-type ~/.local/bin/
 mkdir -p ~/.local/share/deskflow-link && cp b20e-link ~/.local/share/deskflow-link/   # the Mac updates from here
 ```
 
@@ -49,6 +49,22 @@ the app, after asking), and `b20e-link` warns about it when connecting. Usual ca
 focus; **Secure Keyboard Entry** in the Terminal or iTerm2 menu, which blocks whenever that window is in front; and
 `loginwindow` keeping it after an unlock, cleared by locking the screen (Control-Command-Q) and unlocking again.
 
+### Fallback: `b20e-link type`
+
+When the blocking app cannot be closed, run `b20e-link type` in a Terminal window on the Mac and keep that window in
+front. Secure Input stops other programs from reading the keyboard, but the app in front still gets its keys, so the
+terminal sends them over SSH and `deskflow-type` on this PC presses them with xdotool. The mouse keeps working
+through Deskflow, since Secure Input only covers the keyboard. Control-] ends it.
+
+Limits, because a terminal only sees characters, not keys:
+- Command shortcuts stay on the Mac. Control, Shift-Tab, arrows, Home/End, Page Up/Down, Delete and F1-F12 work
+  (some F-keys only with the fn key, and macOS may take Control-arrows for Spaces).
+- Alt: turn on **Use Option as Meta key** (Terminal > Settings > Profiles > Keyboard); otherwise Option types
+  characters like å.
+- Each key is a quick press and release: fine for typing and shortcuts, not for holding keys in games.
+- Characters outside this PC's keyboard layout (€, curly quotes, other scripts) are best effort: xdotool remaps a
+  spare key for them, and some apps miss it. Plain ASCII is reliable.
+
 ## How it works
 
 - `connect IP` starts `deskflow-core client` directly. Every 15 s it reads `/proc/net/tcp` (no programs started);
@@ -64,4 +80,6 @@ focus; **Secure Keyboard Entry** in the Terminal or iTerm2 menu, which blocks wh
 
 On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-Fi), 2026-12-02: the watcher at boot,
 every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
-**Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), and `connect` ending by itself after the Mac sleeps.
+`deskflow-type`: the key parser with tests, a run in a real terminal, and xdotool's ASCII and control key names against an xterm on the
+B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link type` end
+to end, and `connect` ending by itself after the Mac sleeps.

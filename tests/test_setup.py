@@ -498,5 +498,77 @@ class Remote(Base):
         self.assertIn("give the server's name", self.sh(tool + " start").stdout)
 
 
+class TypeKeys(unittest.TestCase):
+    """deskflow-type: terminal bytes to xdotool key names."""
+
+    @classmethod
+    def setUpClass(cls):
+        from importlib.machinery import SourceFileLoader
+        path = os.path.join(TOP, "fixes/deskflow-link/deskflow-type")
+        loader = SourceFileLoader("dtype", path)
+        spec = importlib.util.spec_from_loader("dtype", loader)
+        cls.m = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.m)
+
+    def keys(self, data, final=True):
+        return self.m.parse(data, final)
+
+    def test_text_and_controls(self):
+        k, rest, q = self.keys(b"Hi 1!\r\t\x7f\x03")
+        self.assertEqual(k, ["H", "i", "U0020", "1", "U0021", "Return", "Tab", "BackSpace", "ctrl+c"])
+        self.assertEqual((rest, q), (b"", False))
+
+    def test_utf8_even_when_split(self):
+        k, rest, _ = self.keys("é".encode()[:1], final=False)
+        self.assertEqual((k, rest), ([], "é".encode()[:1]))
+        self.assertEqual(self.keys("é€".encode())[0], ["U00E9", "U20AC"])
+
+    def test_arrows_function_keys_and_modifiers(self):
+        data = b"\x1b[A\x1bOP\x1b[15~\x1b[1;5C\x1b[3~\x1b[1;2D\x1b[Z\x1b[5;3~"
+        self.assertEqual(self.keys(data)[0],
+                         ["Up", "F1", "F5", "ctrl+Right", "Delete", "shift+Left", "shift+Tab", "alt+Prior"])
+
+    def test_escape_alone_alt_and_waiting(self):
+        self.assertEqual(self.keys(b"\x1b", final=False), ([], b"\x1b", False))
+        self.assertEqual(self.keys(b"\x1b[1;5", final=False)[1], b"\x1b[1;5")
+        self.assertEqual(self.keys(b"\x1b")[0], ["Escape"])
+        self.assertEqual(self.keys(b"\x1bx\x1b\x1b[B\x1b\x1b")[0], ["alt+x", "alt+Down", "alt+Escape"])
+
+    def test_quit_and_ignored_sequences(self):
+        self.assertEqual(self.keys(b"a\x1dbc"), (["a"], b"", True))
+        self.assertEqual(self.keys(b"\x1b[200~x\x1b[201~\x1b[?1;2c")[0], ["x"])
+
+    def test_runs_in_a_terminal(self):
+        import pty, select, subprocess, time
+        tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-type")
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.environ["DESKFLOW_TYPE_DRY"] = "1"
+            os.execv(sys.executable, [sys.executable, tool])
+        out = b""
+        def read_until(text):
+            nonlocal out
+            end = time.time() + 5
+            while text not in out and time.time() < end:
+                if select.select([fd], [], [], 0.2)[0]:
+                    try:
+                        out += os.read(fd, 1024)
+                    except OSError:
+                        break
+        read_until(b"ends.")
+        os.write(fd, b"a\x1b")
+        time.sleep(0.2)                       # a lone Escape is pressed after a short wait
+        os.write(fd, b"\x1b[A\x1d")
+        read_until(b"Stopped.")
+        os.waitpid(pid, 0)
+        os.close(fd)
+        text = out.decode()
+        self.assertLess(text.index("key a"), text.index("key Escape"))
+        self.assertLess(text.index("key Escape"), text.index("key Up"))
+        self.assertIn("Stopped.", text)
+        r = subprocess.run([sys.executable, tool], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.assertIn("needs a terminal", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

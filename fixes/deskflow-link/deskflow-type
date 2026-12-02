@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""deskflow-type - type on this PC from a terminal somewhere else (fallback for Deskflow).
+
+Reads keys from its terminal (normally `ssh -t` from the Mac's `b20e-link type`) and presses
+them on this PC's X display with xdotool. Works while macOS Secure Input blocks Deskflow's
+keyboard, because the Mac's own terminal still receives its keys. Control-] ends it.
+Run through `deskflow-link type`, which sets DISPLAY. DESKFLOW_TYPE_DRY=1 prints instead.
+"""
+import codecs
+import os
+import select
+import subprocess
+import sys
+import termios
+import tty
+
+QUIT = 0x1D          # Control-]
+WAIT = 0.04          # seconds to wait for the rest of an escape sequence
+
+CSI_FINAL = {"A": "Up", "B": "Down", "C": "Right", "D": "Left", "H": "Home", "F": "End",
+             "E": "KP_Begin", "P": "F1", "Q": "F2", "R": "F3", "S": "F4"}
+TILDE = {1: "Home", 2: "Insert", 3: "Delete", 4: "End", 5: "Prior", 6: "Next", 7: "Home", 8: "End",
+         11: "F1", 12: "F2", 13: "F3", 14: "F4", 15: "F5", 17: "F6", 18: "F7", 19: "F8",
+         20: "F9", 21: "F10", 23: "F11", 24: "F12", 25: "F13", 26: "F14", 28: "F15", 29: "F16",
+         31: "F17", 32: "F18", 33: "F19", 34: "F20"}
+CONTROL = {0x00: "ctrl+space", 0x08: "ctrl+h", 0x09: "Tab", 0x0A: "ctrl+j", 0x0D: "Return",
+           0x1C: "ctrl+backslash", 0x1E: "ctrl+asciicircum", 0x1F: "ctrl+minus", 0x7F: "BackSpace"}
+
+
+def keysym(ch):
+    """xdotool name for a printable character."""
+    if ch.isascii() and ch.isalnum():
+        return ch
+    return "U%04X" % ord(ch)
+
+
+def with_mods(key, mods):
+    """mods: xterm modifier bits (1 shift, 2 alt, 4 ctrl, 8 super)."""
+    names = [n for bit, n in ((4, "ctrl"), (2, "alt"), (1, "shift"), (8, "super")) if mods & bit]
+    return "+".join(names + [key])
+
+
+def add_alt(key):
+    return key if key.startswith("alt+") or "+alt+" in key else "alt+" + key
+
+
+def escape(buf, i, final):
+    """Parse an escape sequence at buf[i] (an ESC byte). Returns (key or None, next index),
+    or (False, i) when more bytes are needed."""
+    n = len(buf)
+    if i + 1 >= n:
+        return (False, i) if not final else ("Escape", i + 1)
+    c = buf[i + 1]
+    if c == 0x1B:                                   # ESC ESC ...: Alt plus a sequence, or Alt+Escape
+        if i + 2 >= n and not final:
+            return False, i
+        if i + 2 < n and buf[i + 2] in (0x5B, 0x4F):
+            key, j = escape(buf, i + 1, final)
+            if key is False:
+                return False, i
+            return (add_alt(key) if key else None), j
+        return "alt+Escape", i + 2
+    if c == 0x4F:                                   # SS3: ESC O x
+        if i + 2 >= n:
+            return (False, i) if not final else ("alt+O", i + 2)
+        return CSI_FINAL.get(chr(buf[i + 2])), i + 3
+    if c == 0x5B:                                   # CSI: ESC [ params final
+        j = i + 2
+        while j < n and 0x30 <= buf[j] <= 0x3F:
+            j += 1
+        while j < n and 0x20 <= buf[j] <= 0x2F:
+            j += 1
+        if j >= n:
+            return (False, i) if not final else (None, n)
+        params = [p for p in bytes(buf[i + 2:j]).decode("ascii", "replace").split(";")]
+        fin = chr(buf[j])
+        try:
+            nums = [int(p) if p else 1 for p in params] if params != [""] else []
+        except ValueError:
+            return None, j + 1
+        mods = nums[1] - 1 if len(nums) > 1 else 0
+        if fin == "~":
+            key = TILDE.get(nums[0] if nums else 0)
+        elif fin == "Z":
+            key, mods = "Tab", mods | 1
+        else:
+            key = CSI_FINAL.get(fin)
+        return (with_mods(key, max(mods, 0)) if key else None), j + 1
+    # ESC + anything else: Alt (Option as Meta) plus that key
+    key, j = plain(buf, i + 1, final)
+    if key is False:
+        return False, i
+    return (add_alt(key) if key else None), j
+
+
+def plain(buf, i, final):
+    """One non-escape key at buf[i]. Returns (key, next index) or (False, i) if incomplete."""
+    b = buf[i]
+    if b in CONTROL:
+        return CONTROL[b], i + 1
+    if b < 0x20:
+        return "ctrl+" + chr(0x60 + b), i + 1
+    if b < 0x80:
+        return keysym(chr(b)), i + 1
+    need = 2 if b >= 0xC0 else 1
+    need = 3 if b >= 0xE0 else need
+    need = 4 if b >= 0xF0 else need
+    if i + need > len(buf):
+        return (False, i) if not final else (None, len(buf))
+    try:
+        ch = bytes(buf[i:i + need]).decode("utf-8")
+    except UnicodeDecodeError:
+        return None, i + 1
+    return keysym(ch), i + need
+
+
+def parse(buf, final=False):
+    """Bytes from the terminal -> (list of xdotool key names, unparsed tail, quit?)."""
+    keys, i = [], 0
+    while i < len(buf):
+        if buf[i] == QUIT:
+            return keys, b"", True
+        if buf[i] == 0x1B:
+            key, j = escape(buf, i, final)
+        else:
+            key, j = plain(buf, i, final)
+        if key is False:
+            break
+        if key:
+            keys.append(key)
+        i = j
+    return keys, bytes(buf[i:]), False
+
+
+def main():
+    dry = os.environ.get("DESKFLOW_TYPE_DRY") == "1"
+    if not os.isatty(0):
+        sys.exit("deskflow-type: needs a terminal (from the Mac: b20e-link type)")
+    out = sys.stdout
+    if dry:
+        press = lambda k: out.write("key %s\r\n" % k)
+        proc = None
+    else:
+        proc = subprocess.Popen(["xdotool", "-"], stdin=subprocess.PIPE, text=True, bufsize=1)
+
+        def press(k):
+            proc.stdin.write("key %s\n" % k)
+            proc.stdin.flush()
+    saved = termios.tcgetattr(0)
+    tty.setraw(0)
+    out.write("Typing on %s. Keep this window in front; the mouse still goes through Deskflow.\r\n"
+              "Control-] ends.\r\n" % os.uname().nodename)
+    out.flush()
+    buf, done = b"", False
+    try:
+        while not done:
+            chunk = os.read(0, 4096)
+            if not chunk:
+                break
+            buf += chunk
+            keys, buf, done = parse(buf)
+            if buf and not done and not select.select([0], [], [], WAIT)[0]:
+                more, buf, done = parse(buf, final=True)
+                keys += more
+            for k in keys:
+                press(k)
+            if keys and not dry:
+                out.write("\r\033[K%s" % keys[-1])
+                out.flush()
+            if proc and proc.poll() is not None:
+                out.write("\r\nxdotool stopped (exit %s)\r\n" % proc.returncode)
+                break
+    except BrokenPipeError:
+        out.write("\r\nxdotool stopped\r\n")
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, saved)
+        if proc:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            proc.wait()
+        out.write("\r\nStopped.\r\n")
+
+
+if __name__ == "__main__":
+    main()

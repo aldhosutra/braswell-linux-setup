@@ -42,6 +42,8 @@ deskflow-link log            follow the log
 deskflow-link autostart on [-i SEC] HOST
 deskflow-link autostart off
 deskflow-link autostart      show whether it starts at login
+deskflow-link type           type on this PC from a terminal, e.g. over ssh -t when macOS
+                             blocks Deskflow's keyboard (what b20e-link type runs)
 USAGE
 }
 
@@ -246,6 +248,16 @@ DESK
     esac
 }
 
+# Keyboard fallback: keys typed in this terminal are pressed on the desktop (needs xdotool).
+typekeys() {
+    [ -t 0 ] || die "type needs a terminal; from the Mac run: b20e-link type"
+    command -v xdotool >/dev/null || die "xdotool not found: sudo apt install xdotool"
+    have_desktop || die "no desktop on $XDISPLAY (not logged in yet?)"
+    local tool; tool="$(dirname "$SELF")/deskflow-type"
+    [ -f "$tool" ] || die "$tool not found"
+    DISPLAY="$XDISPLAY" XAUTHORITY="$XAUTH" exec python3 "$tool"
+}
+
 status() {
     if active; then
         local pid up="waiting for the server"
@@ -270,6 +282,7 @@ case "${1:-start}" in
     _watch)    shift; watch "$@" ;;
     connect)   shift; connect "$@" ;;
     _once)     shift; once "$@" ;;
+    type)      typekeys ;;
     -h|--help|help) usage ;;
     *)         start "$@" ;;
 esac

@@ -7,6 +7,7 @@
 #   b20e-link off      disconnect
 #   b20e-link status   show the B20E side
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
+#   b20e-link type     fallback while it is blocked: type on the B20E from this terminal window
 #   b20e-link update   replace this script with the copy kept on the B20E
 #
 # The B20E's SSH address (user@host) comes from $B20E or the file ~/.config/b20e-link.
@@ -54,6 +55,7 @@ keys() {
         *)
             echo "Usually a password field that has focus. Click out of it, or quit $name." ;;
     esac
+    echo "Or, without changing anything: run 'b20e-link type' in a Terminal window and type there."
     case "$app" in */Terminal.app/*|*/Terminal|*/iTerm*) return 1 ;; esac
     [ -t 0 ] || return 1
     printf 'Quit %s now? Unsaved work in it may be lost. [y/N] ' "$name"
@@ -119,6 +121,9 @@ case "${1:-on}" in
     off)    remote "$LINK stop" ;;
     status) remote "$LINK status" ;;
     keys)   keys ;;
+    type)
+        [ -t 0 ] || { echo "Run b20e-link type in a Terminal window." >&2; exit 1; }
+        exec ssh -t -e none -o ConnectTimeout=8 "$B20E" "$LINK type" ;;
     update) update ;;
-    *)      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *)      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
