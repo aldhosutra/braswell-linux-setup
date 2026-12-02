@@ -40,8 +40,9 @@ grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 **`b20e-link`** is the easy way: it connects (opening Deskflow if needed and waiting for its server), then stays open
 as the keyboard window. Keep that window in front while you use this PC: Deskflow carries the mouse, and whenever
 macOS blocks Deskflow's keyboard, the keys go through this window instead (see below). When nothing blocks, Deskflow
-takes the keys first, so nothing is typed twice. If SSH drops, it reconnects every 3 s. Control-] (or Control-C while
-it is reconnecting, or closing the window) ends the session and disconnects. Run without a terminal (from an
+takes the keys first, so nothing is typed twice. If anything fails (this PC unreachable, Deskflow not up yet, SSH
+dropped), it keeps retrying with a countdown ("Retrying in 6s"), waiting 3, 6, 12, then 15 s between tries, until you
+press Control-C. Control-] (or Control-C, or closing the window) ends the session and disconnects. Run without a terminal (from an
 automation, say), it connects in the background instead.
 
 | Command | What it does |

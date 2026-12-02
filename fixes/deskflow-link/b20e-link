@@ -107,7 +107,7 @@ link_on() {
             i=$((i + 1))
             if [ "$i" -ge 20 ]; then
                 echo "Deskflow is open but its server is not listening on port $PORT." >&2
-                echo "Start the server in the Deskflow window, then run b20e-link again." >&2
+                echo "Start the server in the Deskflow window." >&2
                 return 1
             fi
             sleep 1
@@ -126,21 +126,41 @@ type_keys() {
     ssh -t -e none -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$B20E" "$LINK type"
 }
 
+# Wait $1 seconds, counting down on one line.
+countdown() {
+    n=$1
+    while [ "$n" -gt 0 ]; do
+        printf '\rRetrying in %ss (Control-C to stop)... ' "$n"
+        sleep 1
+        n=$((n - 1))
+    done
+    printf '\r\033[K'
+}
+
 # Foreground session: link, then stay open as the keyboard window. Ending it disconnects.
+# Anything that fails (B20E unreachable, ssh dropped, Deskflow not up) is retried until Control-C.
 session() {
-    link_on || exit
-    trap 'echo; echo "Disconnecting..."; remote "$LINK stop" >/dev/null 2>&1; exit 0' INT HUP TERM
-    echo
-    if blocked; then
-        echo "macOS is blocking Deskflow's keyboard right now; type in this window (b20e-link keys says why)."
-    fi
-    echo "Keep this window in front while you use the B20E: Deskflow carries the mouse, and"
-    echo "whenever macOS blocks Deskflow's keyboard, your keys go through this window instead."
+    linked=0
+    trap 'echo; if [ "$linked" = 1 ]; then echo "Disconnecting..."; ssh -o ConnectTimeout=3 "$B20E" "$LINK stop" >/dev/null 2>&1; fi; exit 0' INT HUP TERM
+    delay=3
     while :; do
-        type_keys
-        [ $? = 255 ] || break                       # 255: ssh lost the connection
-        echo "Lost the connection to $B20E; trying again in 3 s (Control-C to stop)..."
-        sleep 3
+        if link_on; then
+            linked=1
+            delay=3
+            echo
+            if blocked; then
+                echo "macOS is blocking Deskflow's keyboard right now; type in this window (b20e-link keys says why)."
+            fi
+            echo "Keep this window in front while you use the B20E: Deskflow carries the mouse, and"
+            echo "whenever macOS blocks Deskflow's keyboard, your keys go through this window instead."
+            type_keys
+            [ $? = 255 ] || break                   # anything but 255 means you ended it (Control-])
+            echo "Lost the connection to $B20E."
+        else
+            echo "Could not connect to $B20E."
+        fi
+        countdown "$delay"
+        delay=$((delay * 2)); [ "$delay" -gt 15 ] && delay=15   # 3, 6, 12, then every 15 s
     done
     echo "Disconnecting..."
     remote "$LINK stop"
