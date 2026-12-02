@@ -5,7 +5,7 @@ Before=NetworkManager.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/wifi-fix --boot
+ExecStart=/usr/local/bin/wifi-fix _boot
 TimeoutStartSec=90
 
 [Install]

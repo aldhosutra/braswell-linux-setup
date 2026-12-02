@@ -1,0 +1,7 @@
+[Unit]
+Description=Make sure Wi-Fi works after boot: reset the card, and reboot if needed (wifi-fix status)
+After=network.target wifi-fix.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/wifi-fix _check

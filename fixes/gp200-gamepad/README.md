@@ -23,7 +23,7 @@ with a **Fix Gamepad** menu entry.
 - The driver takes 20 to 25 seconds after connecting to switch to xpadneo. Wait before judging buttons.
 - Turn the pad off with its own button. Disconnecting from the PC broke the pairing twice.
 - Firefox shows X and Y swapped, although the Linux codes are right. Steam works, and rumble works and stops.
-- Mid-game drops may come from the Wi-Fi/Bluetooth combo card: see `wifi-power-save`, or try `wifi-fix --force`.
+- Mid-game drops may come from the Wi-Fi/Bluetooth combo card: see `wifi-power-save`, or try `wifi-fix reset`.
 
 **Tested on hardware:** the driver and these settings, installed by hand. **Not tested:** `gp200-setup` itself, and the
 re-pairing in `gamepad-fix` (only against a fake `bluetoothctl`).

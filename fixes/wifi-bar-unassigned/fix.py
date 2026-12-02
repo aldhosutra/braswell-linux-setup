@@ -1,11 +1,16 @@
-"""Install wifi-fix and its boot service: some BIOS boots leave the RTL8821CE card without PCI addresses."""
+"""Install wifi-fix, its boot service and its check timer: some BIOS boots leave the RTL8821CE card without
+PCI addresses, and a check 5 minutes after boot resets the card (or reboots) until the router answers."""
 import os
 import common as c
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 UNIT = "wifi-fix.service"
+TIMER = "wifi-fix-check.timer"
+CONF = "/etc/wifi-fix.conf"           # written by wifi-fix itself; the user's settings
 FILES = {"wifi-fix": ("/usr/local/bin/wifi-fix", 0o755),
          "wifi-fix.service": ("/etc/systemd/system/wifi-fix.service", 0o644),
+         "wifi-fix-check.service": ("/etc/systemd/system/wifi-fix-check.service", 0o644),
+         "wifi-fix-check.timer": ("/etc/systemd/system/wifi-fix-check.timer", 0o644),
          "wifi-fix.desktop": ("/usr/local/share/applications/wifi-fix.desktop", 0o644)}
 
 
@@ -24,9 +29,9 @@ def check():
     if differ and not c.recorded("wifi-bar-unassigned"):
         return "refused", "different file already there: " + ", ".join(differ)
     if not differ and all(os.path.exists(c.P(p)) for p, _ in FILES.values()) \
-            and c.run("systemctl", "is-enabled", UNIT, check=False).strip() == "enabled":
+            and all(c.run("systemctl", "is-enabled", u, check=False).strip() == "enabled" for u in (UNIT, TIMER)):
         return "not-needed", "already installed"
-    return "needed", "this card can lose its PCI addresses on some boots; installs a boot check"
+    return "needed", "this card can lose its PCI addresses on some boots; installs a boot fix and a Wi-Fi check"
 
 
 def apply():
@@ -37,6 +42,7 @@ def apply():
         c.wr(p, ours(n), mode)
     c.run("systemctl", "daemon-reload")
     c.run("systemctl", "enable", UNIT)
+    c.run("systemctl", "enable", TIMER)
 
 
 def undo():
@@ -47,6 +53,10 @@ def undo():
     if not set(r.get("files", [])) <= known:
         raise c.Refuse("unexpected file in the record")
     c.run("systemctl", "disable", UNIT, check=False)
+    c.run("systemctl", "disable", "--now", TIMER, check=False)
+    c.run("systemctl", "stop", "wifi-fix-check.service", check=False)
+    if "/usr/local/bin/wifi-fix" in r["files"]:       # its settings go with it
+        c.rm(CONF)
     for p in r["files"]:
         c.rm(p)
     c.run("systemctl", "daemon-reload", check=False)

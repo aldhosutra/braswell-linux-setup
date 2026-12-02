@@ -3,18 +3,26 @@
 #
 # On some boots the BIOS gives the card no PCI addresses, so rtw_8821ce fails
 # with error -12. Removing and rescanning the card lets Linux assign them.
+# Five minutes after boot a check makes sure the router answers; if not, it resets
+# the card, retries (5, 10, 20, then every 30 min) and, if the card itself looks at
+# fault, reboots (at most max-reboots times in a row).
 #
-#   wifi-fix            fix Wi-Fi if it is broken (asks for your password)
-#   wifi-fix --force    reset the card even if it looks healthy
-#   wifi-fix --status   only show the state, change nothing
-#   wifi-fix --boot     used by wifi-fix.service: acts only on the BIOS fault
+#   wifi-fix                   fix Wi-Fi if it is broken (asks for your password)
+#   wifi-fix reset             reset the card even if it looks healthy
+#   wifi-fix status            show the card, the network and the boot check; changes nothing
+#   wifi-fix config            edit the settings (/etc/wifi-fix.conf), then check them
+#   wifi-fix help              show this help
 
 ID_VENDOR=0x10ec
 ID_DEVICE=0xc821
 DRIVER=rtw88_8821ce
-PCI=${WIFI_FIX_PCI:-/sys/bus/pci}      # overridable for testing
+PCI=${WIFI_FIX_PCI:-/sys/bus/pci}         # these four are overridable for testing
+CONF=${WIFI_FIX_CONF:-/etc/wifi-fix.conf}
+RUN=${WIFI_FIX_RUN:-/run/wifi-fix}         # this boot's check: its last line
+LIB=${WIFI_FIX_LIB:-/var/lib/wifi-fix}     # kept across boots: automatic reboots in a row
+MINUTE=${WIFI_FIX_MINUTE:-60}
 
-mode=${1:-fix}
+cmd=${1:-fix}
 say() { echo "wifi-fix: $*"; }
 
 find_card() {
@@ -39,7 +47,7 @@ healthy() {
     card=$(find_card) && has_address "$card" && [ -n "$(netdev "$card")" ]
 }
 
-status() {
+card_status() {
     if card=$(find_card); then
         say "card: ${card##*/}"
         if has_address "$card"; then say "PCI address: assigned"
@@ -89,37 +97,217 @@ reset_bridge() {
     wait_until 5 addressed
 }
 
-[ "$mode" = "--status" ] && { status; exit 0; }
-case $mode in fix|--force|--boot) ;; *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;; esac
-
-if [ "$(id -u)" -ne 0 ]; then
-    exec pkexec "$(readlink -f "$0")" "$@"
-fi
-
-if [ "$mode" = "--boot" ]; then
-    if addressed; then say "card has its PCI address, nothing to do"; exit 0; fi
-    say "BIOS fault detected"
-    reset_card || reset_bridge || { status; exit 1; }
+# The full repair: radio on, driver out, card (or bridge) reset, driver back.
+repair() {
+    rfkill unblock wifi 2>/dev/null
+    nmcli radio wifi on 2>/dev/null
+    modprobe -r "$DRIVER" 2>/dev/null
+    reset_card || reset_bridge
     modprobe "$DRIVER"
-    wait_until 15 healthy; rc=$?
-    status; exit $rc
-fi
+    wait_until 15 healthy
+}
 
-status
-rfkill unblock wifi 2>/dev/null
-nmcli radio wifi on 2>/dev/null
+# --- settings -------------------------------------------------------------------------
 
-if [ "$mode" = "fix" ] && healthy; then
-    say "card is healthy, no reset needed (use --force to reset it anyway)"
+DEFAULTS='# wifi-fix settings. Edit with: wifi-fix config
+# A change applies at the next round of the check; no restart needed.
+
+# The Wi-Fi check 5 minutes after boot: on or off
+check=on
+
+# Reboot when resetting the card does not help and the card itself looks at fault: on or off
+auto-reboot=on
+
+# Automatic reboots in a row (1-9); after that it only keeps resetting the card
+max-reboots=2'
+
+default() { printf '%s\n' "$DEFAULTS" | sed -n "s/^$1=//p"; }
+valid() {
+    case $1 in
+        check|auto-reboot) case $2 in on|off) return 0 ;; esac ;;
+        max-reboots) case $2 in [1-9]) return 0 ;; esac ;;
+    esac
+    return 1
+}
+raw() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p" "$CONF" 2>/dev/null | tail -n 1; }
+conf() {   # conf KEY: its value from the file, or the default when missing or not valid
+    v=$(raw "$1")
+    if valid "$1" "$v"; then echo "$v"; else default "$1"; fi
+}
+show_config() {
+    for k in check auto-reboot max-reboots; do
+        v=$(raw "$k")
+        if [ -z "$v" ]; then echo "$k=$(default "$k")   (not set, the default)"
+        elif valid "$k" "$v"; then echo "$k=$v"
+        else echo "$k=$(default "$k")   (\"$v\" is not valid, using the default)"; fi
+    done
+}
+edit_config() {
+    if [ ! -f "$CONF" ]; then as_root config; write_defaults; fi
+    if [ -t 0 ] && [ -t 1 ]; then
+        if [ -w "$CONF" ]; then "${VISUAL:-${EDITOR:-nano}}" "$CONF"; else sudoedit "$CONF"; fi
+    else
+        echo "(no terminal to edit in; showing $CONF)"
+    fi
+    echo "Settings now:"
+    show_config
+}
+
+# --- the check after boot -------------------------------------------------------------
+
+# Does the router answer? Uses the default route, so Ethernet counts too. Sets $why.
+online() {
+    set -- $(ip -4 route show default 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) { if ($i == "via") g = $(i + 1); if ($i == "dev") d = $(i + 1) }
+               print g, d; exit }')
+    gw=$1 dev=$2
+    if [ -z "$gw" ] || [ -z "$dev" ]; then why="not connected to any network"; return 1; fi
+    if ping -q -n -c 3 -W 2 -I "$dev" "$gw" >/dev/null 2>&1; then
+        why="the router ($gw) answers on $dev"; return 0
+    fi
+    case $(ip neigh show "$gw" dev "$dev" 2>/dev/null) in      # some routers ignore ping; ARP still works
+        *lladdr*REACHABLE*|*lladdr*STALE*|*lladdr*DELAY*|*lladdr*PERMANENT*)
+            why="the router ($gw) is reachable on $dev"; return 0 ;;
+    esac
+    why="the router ($gw) does not answer on $dev"; return 1
+}
+
+# The saved Wi-Fi networks' names.
+home_ssids() {
+    nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+        sed -n 's/:802-11-wireless$//p' | sed 's/\\:/:/g' |
+        while IFS= read -r n; do nmcli -g 802-11-wireless.ssid connection show "$n" 2>/dev/null; done
+}
+
+# Does the card itself look at fault (so a reboot may help), rather than the router? Sets $why.
+card_fault() {
+    card=$(find_card) || { why="the card is not on the PCI bus"; return 0; }
+    ifc=$(netdev "$card")
+    [ -n "$ifc" ] || { why="the card has no network interface"; return 0; }
+    seen=$(nmcli -t -f SSID device wifi list --rescan yes ifname "$ifc" 2>/dev/null | sed '/^$/d')
+    [ -n "$seen" ] || { why="the card sees no Wi-Fi networks at all"; return 0; }
+    mine=$(home_ssids)
+    [ -n "$mine" ] || { why="no saved Wi-Fi network to look for"; return 1; }
+    s=$(echo "$mine" | while IFS= read -r s; do
+        printf '%s\n' "$seen" | grep -Fxq -- "$s" && { echo "$s"; break; }
+    done)
+    if [ -n "$s" ]; then why="your network \"$s\" is in range, yet the router does not answer"; return 0; fi
+    why="your network is not in range but others are (is the router off?)"; return 1
+}
+
+note() {   # to the journal, and as this boot's last line for "wifi-fix status"
+    echo "$*"
+    echo "$(date '+%H:%M') $*" > "$RUN/check.tmp" && mv "$RUN/check.tmp" "$RUN/check"
+}
+
+# A desktop notice to everyone logged in, if they have notify-send.
+tell_desktop() {
+    command -v notify-send >/dev/null || return 0
+    for d in /run/user/[0-9]*; do
+        uid=${d##*/}; [ "$uid" -ge 1000 ] 2>/dev/null && [ -S "$d/bus" ] || continue
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=$d/bus" \
+            notify-send -u critical -i network-wireless "Wi-Fi fix" "$1" 2>/dev/null
+    done
+}
+
+reboots() { n=$(cat "$LIB/reboots" 2>/dev/null); case $n in ''|*[!0-9]*) n=0 ;; esac; echo "$n"; }
+
+# Reboot when allowed. Returns if not rebooting (and says why).
+maybe_reboot() {
+    [ "$(conf auto-reboot)" = on ] || { note "not rebooting: auto-reboot is off"; return; }
+    n=$(reboots) max=$(conf max-reboots)
+    [ "$n" -lt "$max" ] || { note "not rebooting: already rebooted $n times in a row (max-reboots $max)"; return; }
+    card_fault || { note "not rebooting: $why"; return; }
+    msg="Rebooting in 2 minutes to fix Wi-Fi: $why (automatic reboot $((n + 1)) of $max). To cancel: wifi-fix config, set auto-reboot=off"
+    note "$msg"; tell_desktop "$msg"
+    sleep $((2 * MINUTE))
+    [ "$(conf auto-reboot)" = on ] || { note "reboot cancelled: auto-reboot was turned off"; return; }
+    if online; then return; fi                         # came back while we waited
+    echo $((n + 1)) > "$LIB/reboots"
+    note "rebooting now"
+    systemctl reboot
+    exit 0
+}
+
+ok() {
+    echo 0 > "$LIB/reboots"
+    note "Wi-Fi OK: $why$1"
+    exit 0
+}
+
+write_defaults() { [ -f "$CONF" ] || { printf '%s\n' "$DEFAULTS" > "$CONF" && chmod 644 "$CONF"; }; }
+
+check() {
+    mkdir -p "$RUN" "$LIB"
+    write_defaults                                      # so the file is there to edit
+    [ "$(conf check)" = on ] || { note "the check is off (wifi-fix config, check=on)"; exit 0; }
+    tries=0
+    while :; do
+        tries=$((tries + 1))
+        online && ok ""
+        note "try $tries: $why; resetting the card"
+        repair >/dev/null 2>&1
+        sleep $((MINUTE / 2))
+        online && ok " (after resetting the card, try $tries)"
+        [ "$tries" -ge 4 ] && maybe_reboot                  # about 35 minutes of failing
+        online && ok ""
+        case $tries in 1) wait=5 ;; 2) wait=10 ;; 3) wait=20 ;; *) wait=30 ;; esac
+        note "try $tries failed: $why; next try in $wait min (to stop: wifi-fix config, check=off)"
+        sleep $((wait * MINUTE))
+        [ "$(conf check)" = on ] || { note "stopped: the check was turned off"; exit 0; }
+    done
+}
+
+status() {
+    card_status
+    if online; then say "network: OK, $why"; else say "network: DOWN, $why"; fi
+    state=$(systemctl is-active wifi-fix-check.service 2>/dev/null)
+    last=$(cat "$RUN/check" 2>/dev/null)
+    if [ "$(conf check)" != on ]; then say "boot check: off"
+    elif [ -n "$last" ]; then
+        [ "$state" = active ] && say "boot check: still running" || say "boot check: done"
+        say "  last: $last"
+    else say "boot check: not run yet (it runs 5 minutes after boot)"; fi
+    say "automatic reboots in a row: $(reboots) (max-reboots $(conf max-reboots), auto-reboot $(conf auto-reboot))"
+}
+
+usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+
+as_root() {   # run this command again as root, asking for the password
+    [ "$(id -u)" -eq 0 ] && return 0
+    exec pkexec "$(readlink -f "$0")" "$@"
+}
+
+case $cmd in
+    status) status; exit 0 ;;
+    help|-h|--help) usage; exit 0 ;;
+    config) edit_config; exit 0 ;;
+    fix|reset|_boot|_check) as_root "$@" ;;
+    *) echo "Unknown command: $cmd" >&2; usage >&2; exit 2 ;;
+esac
+
+case $cmd in
+    _check) check ;;
+    _boot)   # used by wifi-fix.service: acts only on the BIOS fault
+        if addressed; then say "card has its PCI address, nothing to do"; exit 0; fi
+        say "BIOS fault detected"
+        reset_card || reset_bridge || { card_status; exit 1; }
+        modprobe "$DRIVER"
+        wait_until 15 healthy; rc=$?
+        card_status; exit $rc ;;
+esac
+
+card_status
+if [ "$cmd" = fix ] && healthy; then
+    rfkill unblock wifi 2>/dev/null
+    nmcli radio wifi on 2>/dev/null
+    say "card is healthy, no reset needed (wifi-fix reset resets it anyway)"
     exit 0
 fi
-
-modprobe -r "$DRIVER" 2>/dev/null
-reset_card || reset_bridge
-modprobe "$DRIVER"
-if wait_until 15 healthy; then
-    say "FIXED - Wi-Fi reconnects by itself in a few seconds"; status; exit 0
+if repair; then
+    say "FIXED - Wi-Fi reconnects by itself in a few seconds"; card_status; exit 0
 fi
-status
+card_status
 say "FAILED - shut down, unplug the power for 30 seconds, then boot again"
 exit 1

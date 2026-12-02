@@ -188,8 +188,13 @@ class WifiBar(Base):
         self.replies["systemctl is-enabled"] = "enabled\n"
         self.assertEqual(self.st(bar), "not-needed")
         self.assertTrue(os.access(c.P("/usr/local/bin/wifi-fix"), os.X_OK))
+        self.assertTrue(os.path.exists(c.P("/etc/systemd/system/wifi-fix-check.timer")))
+        self.assertIn("systemctl enable wifi-fix-check.timer", self.calls)
+        self.w("/etc/wifi-fix.conf", "auto-reboot=off\n")
         self.assertTrue(bar.undo())
         self.assertFalse(os.path.exists(c.P("/usr/local/bin/wifi-fix")))
+        self.assertFalse(os.path.exists(c.P("/etc/systemd/system/wifi-fix-check.timer")))
+        self.assertFalse(os.path.exists(c.P("/etc/wifi-fix.conf")))
         self.assertFalse(bar.undo())
 
     def test_other_hardware_and_foreign_file(self):
@@ -524,6 +529,36 @@ class Remote(Base):
             r = self.sh("%s %s" % (tool, args))
             self.assertNotEqual(r.returncode, 0, args)
         self.assertIn("give the server's name", self.sh(tool + " start").stdout)
+
+
+class WifiFixScript(unittest.TestCase):
+    """wifi-fix's settings and commands, with stand-ins (no root, no hardware)."""
+    tool = os.path.join(TOP, "fixes/wifi-bar-unassigned/wifi-fix")
+
+    def run_(self, args, conf=None):
+        import subprocess
+        d = tempfile.mkdtemp()
+        if conf is not None:
+            with open(os.path.join(d, "wifi-fix.conf"), "w") as f:
+                f.write(conf)
+        env = dict(os.environ, WIFI_FIX_CONF=os.path.join(d, "wifi-fix.conf"), WIFI_FIX_RUN=d, WIFI_FIX_LIB=d,
+                   WIFI_FIX_PCI=d)
+        return subprocess.run(["sh", self.tool] + args, env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def test_config_shows_defaults_and_falls_back(self):
+        r = self.run_(["config"], conf="check=on\nauto-reboot = off  # mine\nmax-reboots=99\n")
+        self.assertIn("auto-reboot=off", r.stdout)
+        self.assertIn('max-reboots=2   ("99" is not valid, using the default)', r.stdout)
+        r = self.run_(["config"], conf="")
+        self.assertIn("check=on   (not set, the default)", r.stdout)
+
+    def test_one_name_per_command(self):
+        self.assertIn("wifi-fix status", self.run_(["help"]).stdout)
+        for cmd in ("--status", "--force", "--boot", "force", "bogus"):
+            r = self.run_([cmd])
+            self.assertEqual(r.returncode, 2, cmd)
+            self.assertIn("Unknown command", r.stderr)
 
 
 class TypeKeys(unittest.TestCase):
