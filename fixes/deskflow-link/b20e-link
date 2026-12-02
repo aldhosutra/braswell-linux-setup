@@ -10,8 +10,12 @@
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
 #   b20e-link type     only the keyboard window, without connecting or disconnecting Deskflow
 #   b20e-link update   replace this script with the copy kept on the B20E
+#   b20e-link help     show this help
 #
 # The B20E's SSH address (user@host) comes from $B20E or the file ~/.config/b20e-link.
+
+usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+case "${1:-}" in help|-h|--help) usage; exit 0 ;; esac   # works before any setup
 
 PORT=24800
 LINK='~/.local/bin/deskflow-link'
@@ -159,5 +163,6 @@ case "${1:-on}" in
         [ -t 0 ] || { echo "Run b20e-link type in a Terminal window." >&2; exit 1; }
         type_keys ;;
     update) update ;;
-    *)      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    help|-h|--help) usage ;;
+    *)      echo "Unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

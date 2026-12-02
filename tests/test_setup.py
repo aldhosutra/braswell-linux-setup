@@ -506,6 +506,17 @@ class Remote(Base):
         self.assertFalse(linked("192.168.1.12"))
         self.assertFalse(linked("my-mac.local"))
 
+    def test_b20e_link_help(self):
+        tool = os.path.join(TOP, "fixes/deskflow-link/b20e-link")
+        r = self.sh("B20E= sh '%s' help" % tool)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("b20e-link start", r.stdout)
+        self.assertIn("~/.config/b20e-link", r.stdout)
+        self.assertNotIn("PORT=", r.stdout)
+        r = self.sh("B20E=x sh '%s' bogus" % tool)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Unknown command: bogus", r.stdout)
+
     def test_needs_a_host_and_rejects_bad_ones(self):
         tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
         for args in ("start", "connect", "connect 'x;rm'", "start 'a b'"):
