@@ -3,15 +3,16 @@
 # of this Mac, over SSH. Nothing polls on either side: the B20E's client runs only
 # while it is connected and stops by itself when the link goes away.
 #
-#   b20e-link start    connect and keep this window as the keyboard (recommended); Control-] disconnects
-#   b20e-link          connect in the background (starts Deskflow on the Mac if needed; skips if connected)
-#   b20e-link off      disconnect (also: stop, unlink)
+#   b20e-link          connect and keep this window as the keyboard; Control-] disconnects
+#   b20e-link start    connect in the background and return
+#   b20e-link stop     disconnect
 #   b20e-link status   show the B20E side
 #   b20e-link keys     which app is blocking the keyboard (macOS Secure Input), and how to free it
 #   b20e-link type     only the keyboard window, without connecting or disconnecting Deskflow
 #   b20e-link update   replace this script with the copy kept on the B20E
 #   b20e-link help     show this help
 #
+# Connecting starts Deskflow on the Mac if needed, and skips if the B20E is already connected.
 # The B20E's SSH address (user@host) comes from $B20E or the file ~/.config/b20e-link.
 
 usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p;}' "$0"; }
@@ -60,7 +61,7 @@ keys() {
         *)
             echo "Usually a password field that has focus. Click out of it, or quit $name." ;;
     esac
-    echo "Or, without changing anything: use 'b20e-link start' (or 'b20e-link type') and type in its window."
+    echo "Or, without changing anything: run 'b20e-link' (or 'b20e-link type') and type in its window."
     case "$app" in */Terminal.app/*|*/Terminal|*/iTerm*) return 1 ;; esac
     [ -t 0 ] || return 1
     printf 'Quit %s now? Unsaved work in it may be lost. [y/N] ' "$name"
@@ -127,7 +128,6 @@ type_keys() {
 
 # Foreground session: link, then stay open as the keyboard window. Ending it disconnects.
 session() {
-    [ -t 0 ] || { echo "Run b20e-link start in a Terminal window." >&2; exit 1; }
     link_on || exit
     trap 'echo; echo "Disconnecting..."; remote "$LINK stop" >/dev/null 2>&1; exit 0' INT HUP TERM
     echo
@@ -146,17 +146,21 @@ session() {
     remote "$LINK stop"
 }
 
-case "${1:-on}" in
-    on)
+background() {
         link_on || exit
         if blocked; then
             echo
             echo "Note: the keyboard will not reach the B20E until this is fixed:"
             keys </dev/null
         fi
-        ;;
-    start)  session ;;
-    off|stop|unlink) remote "$LINK stop" ;;
+}
+
+case "${1:-}" in
+    "")
+        if [ -t 0 ]; then session
+        else echo "No terminal here, so connecting in the background (b20e-link start)."; background; fi ;;
+    start)  background ;;
+    stop)   remote "$LINK stop" ;;
     status) remote "$LINK status" ;;
     keys)   keys ;;
     type)

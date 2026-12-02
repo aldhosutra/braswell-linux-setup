@@ -37,18 +37,26 @@ echo you@your-pc > ~/.config/b20e-link
 grep -q 'HOME/bin' ~/.zshrc || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 ```
 
-**`b20e-link start`** is the easy way: it connects (opening Deskflow if needed and waiting for its server), then
-stays open as the keyboard window. Keep that window in front while you use this PC: Deskflow carries the mouse, and
-whenever macOS blocks Deskflow's keyboard, the keys go through this window instead (see below). When nothing blocks,
-Deskflow takes the keys first, so nothing is typed twice. If SSH drops, it reconnects every 3 s. Control-] (or
-Control-C while it is reconnecting, or closing the window) ends the session and disconnects.
+**`b20e-link`** is the easy way: it connects (opening Deskflow if needed and waiting for its server), then stays open
+as the keyboard window. Keep that window in front while you use this PC: Deskflow carries the mouse, and whenever
+macOS blocks Deskflow's keyboard, the keys go through this window instead (see below). When nothing blocks, Deskflow
+takes the keys first, so nothing is typed twice. If SSH drops, it reconnects every 3 s. Control-] (or Control-C while
+it is reconnecting, or closing the window) ends the session and disconnects. Run without a terminal (from an
+automation, say), it connects in the background instead.
 
-Other commands: `b20e-link` connects in the background and returns; `b20e-link off` (or `stop`, `unlink`)
-disconnects; both skip work that is already done (connecting when this PC is already linked to the Mac leaves the link
-alone). `b20e-link status` shows this PC's side, `b20e-link type` opens only the keyboard window, and
-`b20e-link update` replaces the Mac's copy with the one in `~/.local/share/deskflow-link/` on this PC (it checks the
-download first and keeps the old copy if it looks wrong). Run it again after the Mac wakes from sleep or this PC
-reboots.
+| Command | What it does |
+|---|---|
+| `b20e-link` | connect and stay open as the keyboard window; ending it disconnects |
+| `b20e-link start` | connect in the background and return |
+| `b20e-link stop` | disconnect |
+| `b20e-link status` | this PC's side of the link |
+| `b20e-link keys` | which Mac app is blocking the keyboard, and how to free it |
+| `b20e-link type` | only the keyboard window; leaves Deskflow as it is |
+| `b20e-link update` | replace the Mac's copy with the one in `~/.local/share/deskflow-link/` on this PC (checks the download first and keeps the old copy if it looks wrong) |
+| `b20e-link help` | the list of commands |
+
+Connecting skips the work when this PC is already linked to the Mac. Connect again after the Mac wakes from sleep or
+this PC reboots.
 
 ## "Application is blocking the keyboard"
 
@@ -60,7 +68,7 @@ focus; **Secure Keyboard Entry** in the Terminal or iTerm2 menu, which blocks wh
 
 ### Fallback: the keyboard window
 
-When the blocking app cannot be closed, use the window of `b20e-link start` (or `b20e-link type`, which leaves
+When the blocking app cannot be closed, use the window of `b20e-link` (or `b20e-link type`, which leaves
 Deskflow as it is) and keep it in front. Secure Input stops other programs from reading the keyboard, but the app in front still gets its keys, so the
 terminal sends them over SSH and `deskflow-type` on this PC presses them with xdotool. The mouse keeps working
 through Deskflow, since Secure Input only covers the keyboard. Control-] ends it.
@@ -90,5 +98,5 @@ Limits, because a terminal only sees characters, not keys:
 On the [B20E](../../tested/ervpes-b20e.md) with a MacBook Air (Deskflow over Wi-Fi), 2026-12-02: the watcher at boot,
 every lookup path with a stand-in client, and its cost with the Mac absent (1.1 s CPU per minute before tuning).
 `deskflow-type`: the key parser with tests, a run in a real terminal, and xdotool's ASCII and control key names against an xterm on the
-B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link start` and `type`
+B20E. **Not yet tested:** `b20e-link` on the Mac (its Secure Input check only with stand-ins), `b20e-link` (keyboard window) and `type`
 end to end (the session's connect, retry and disconnect steps only with stand-ins), and `connect` ending by itself after the Mac sleeps.

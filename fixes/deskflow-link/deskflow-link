@@ -231,7 +231,7 @@ connect() {
     [ $# = 1 ] || die "usage: deskflow-link connect HOST"
     HOST="$1"; [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad host: $HOST"
     if active && linked_to "$HOST"; then
-        echo "Already connected to $HOST; nothing to do. (Reconnect: b20e-link off, then b20e-link)"
+        echo "Already connected to $HOST; nothing to do. (Reconnect: b20e-link stop, then b20e-link)"
         return 0
     fi
     prepare

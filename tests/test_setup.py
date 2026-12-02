@@ -513,9 +513,10 @@ class Remote(Base):
         self.assertIn("b20e-link start", r.stdout)
         self.assertIn("~/.config/b20e-link", r.stdout)
         self.assertNotIn("PORT=", r.stdout)
-        r = self.sh("B20E=x sh '%s' bogus" % tool)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("Unknown command: bogus", r.stdout)
+        for cmd in ("bogus", "off", "on", "unlink"):           # one name per command, no aliases
+            r = self.sh("B20E=x sh '%s' %s" % (tool, cmd))
+            self.assertNotEqual(r.returncode, 0, cmd)
+            self.assertIn("Unknown command: " + cmd, r.stdout)
 
     def test_needs_a_host_and_rejects_bad_ones(self):
         tool = os.path.join(TOP, "fixes/deskflow-link/deskflow-link")
