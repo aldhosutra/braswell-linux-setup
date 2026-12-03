@@ -3,7 +3,7 @@
 
   gamepad-fix            test the pad; reconnect it, or re-pair it if needed
   gamepad-fix --repair   skip the test and go straight to re-pairing
-  gamepad-fix --disconnect   force the PC to drop a stuck pad, then reconnect it
+  gamepad-fix --disconnect   only force the PC to drop a stuck pad; press its Xbox button to reconnect
   gamepad-fix --status   only show the state, change nothing
 
 Needs no password. "Connected" is not enough: the pad only works when it is
@@ -244,8 +244,14 @@ def main():
     if args == ["--status"]:
         return 0
     if args == ["--disconnect"]:
-        disconnect()
-    elif not args:
+        if info().get("Connected") != "yes":
+            say("Not connected; nothing to disconnect.")
+            return 0
+        if disconnect():
+            say("Press the gamepad's Xbox button (or turn it off and on) to reconnect.")
+            return 0
+        return 1
+    if not args:
         if ready() and finish():
             return 0
         if info().get("Connected") == "yes" and confirm(
