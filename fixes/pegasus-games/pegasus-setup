@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -I
+"""pegasus-setup: emulators, the Pegasus launcher and automatic artwork, for the user running it (no sudo).
+
+  ./pegasus-setup install [ROM_DIR]   RetroArch + DuckStation (Flatpak), cores, Pegasus, Reprise theme,
+                                      Skyscraper, pegasus-launch and its menu entry. ROM_DIR defaults to
+                                      /mnt/steam-sd/ROM and holds one folder per system (see README).
+  ./pegasus-setup undo                removes what install made; Flatpaks, cores, ROMs, artwork and the
+                                      ScreenScraper login stay
+
+Exit codes: 0 ok, 1 refused or failed, 2 usage error.
+"""
+import hashlib, importlib.util, io, json, os, re, shutil, sys, tarfile, tempfile, urllib.request, zipfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+spec = importlib.util.spec_from_file_location("common", os.path.join(HERE, "..", "common.py"))
+c = importlib.util.module_from_spec(spec)
+sys.modules["common"] = c
+spec.loader.exec_module(c)
+
+ROM = "/mnt/steam-sd/ROM"
+# Skyscraper platform, folder under ROM_DIR, how to start a game. Keep in step with SYS in pegasus-launch.
+SYSTEMS = [
+    ("nds", "Nintendo DS", "retroarch:melondsds"),
+    ("gba", "Nintendo GBA", "retroarch:mgba"),
+    ("snes", "Nintendo SNES", "retroarch:snes9x"),
+    ("psx", "Sony PlayStation", "duckstation"),
+]
+RA, DS = "org.libretro.RetroArch", "org.duckstation.DuckStation"
+CORES = "/.var/app/%s/config/retroarch/cores" % RA
+BUILDBOT = "https://buildbot.libretro.com/nightly/linux/x86_64/latest/%s_libretro.so.zip"
+PEGASUS_API = "https://api.github.com/repos/mmatyas/pegasus-frontend/releases/tags/continuous"
+REPRISE = "https://github.com/ilyasturki/pegasus-theme-reprise"
+SKY_TAG = "3.21.2"
+SKY_URL = "https://github.com/Gemba/skyscraper/archive/refs/tags/%s.tar.gz" % SKY_TAG
+SKY_SHA = "a3d0dd06a92170f60533026857ec552f546dbfd2713d060b17ad91f4e680391b"
+APT = "sudo apt install flatpak git zenity build-essential qmake6 qt6-base-dev libqt6sql6-sqlite"
+BEGIN, END = "; >>> pegasus-setup >>>", "; <<< pegasus-setup <<<"
+
+
+def home():
+    return os.environ["HOME"]
+
+
+def h(p):
+    return home() + p
+
+
+def state_file():
+    return h("/.local/state/pegasus-setup.json")
+
+
+def load_state():
+    try:
+        return json.loads(c.rd(state_file()))
+    except (OSError, ValueError):
+        return None
+
+
+def fetch(url, sha=None):
+    with urllib.request.urlopen(url, timeout=120) as r:
+        data = r.read()
+    if sha and hashlib.sha256(data).hexdigest() != sha:
+        raise c.Refuse("download does not match its pinned hash: " + url)
+    return data
+
+
+def launch(rom, folder, how):
+    q = '\\"{file.path}\\"'
+    if how == "duckstation":
+        return "flatpak run %s -batch -fullscreen -- %s" % (DS, q)
+    core = how.split(":")[1]
+    return "flatpak run %s -f -L %s/%s_libretro.so %s" % (RA, h(CORES), core, q)
+
+
+def sky_block(rom):
+    out = [BEGIN, "; Written by braswell-linux-setup pegasus-setup; 'pegasus-setup undo' removes it."]
+    for plat, folder, how in SYSTEMS:
+        d = "%s/%s" % (rom, folder)
+        out += ["[%s]" % plat, 'inputFolder="%s"' % d, 'gameListFolder="%s"' % d,
+                'mediaFolder="%s/media"' % d, 'launch="%s"' % launch(rom, folder, how)]
+        if plat == "psx":
+            out.append('excludePattern="*.bin"')
+        out.append("")
+    return "\n".join(out + [END]) + "\n"
+
+
+def strip_block(text):
+    return re.sub(r"\n?%s.*?%s\n" % (re.escape(BEGIN), re.escape(END)), "\n", text, flags=re.S)
+
+
+def sky_config(rom):
+    p = h("/.skyscraper/config.ini")
+    text = strip_block(c.rd(p))
+    names = {s for s, _, _ in SYSTEMS}
+    clash = [s for s in re.findall(r"^\[([^\]]+)\]", text, re.M) if s in names]
+    if clash:
+        raise c.Refuse("%s already has sections %s; remove them, then run install again" % (p, ", ".join(clash)))
+    for key, val in (("frontend", "pegasus"), ("unattend", "true")):
+        if not re.search(r"^%s=" % key, text, re.M):
+            text = re.sub(r"^\[main\]\n", '[main]\n%s="%s"\n' % (key, val), text, count=1, flags=re.M)
+    if "[screenscraper]" not in text:
+        text += '\n[screenscraper]\n; your screenscraper.fr login (keep the quotes), then remove the ;\n;userCreds="USER:PASSWORD"\n'
+    c.wr(p, text.rstrip("\n") + "\n\n" + sky_block(rom), 0o600)
+
+
+def need_tools():
+    missing = [t for t in ("flatpak", "git", "zenity", "make", "g++", "qmake6") if not shutil.which(t)]
+    if missing:
+        raise c.Refuse("missing %s; first run: %s" % (", ".join(missing), APT))
+
+
+def install(rom=ROM):
+    if os.geteuid() == 0:
+        raise c.Refuse("run as your own user, not with sudo")
+    if not os.path.isdir(c.P(rom)):
+        raise c.Refuse("no ROM folder at %s (mount the SD card, or give the folder)" % rom)
+    need_tools()
+    st = load_state() or {"made": []}
+    made = st["made"]
+
+    def mark(p):
+        if p not in made:
+            made.append(p)
+
+    # Emulators
+    c.run("flatpak", "remote-add", "--user", "--if-not-exists", "flathub",
+          "https://dl.flathub.org/repo/flathub.flatpakrepo")
+    c.run("flatpak", "install", "--user", "-y", "--noninteractive", "flathub", RA, DS)
+    c.run("flatpak", "override", "--user", "--filesystem=" + rom, DS)
+    for core in {how.split(":")[1] for _, _, how in SYSTEMS if how.startswith("retroarch:")}:
+        so = "%s/%s_libretro.so" % (h(CORES), core)
+        if not os.path.exists(c.P(so)):
+            with zipfile.ZipFile(io.BytesIO(fetch(BUILDBOT % core))) as z:
+                c.wr(so, "", 0o755)
+                with open(c.P(so), "wb") as f:
+                    f.write(z.read(os.path.basename(so)))
+
+    # Pegasus and the Reprise theme
+    fe = h("/.local/opt/pegasus/pegasus-fe")
+    if not os.path.exists(c.P(fe)):
+        rel = json.loads(fetch(PEGASUS_API))
+        url = next(a["browser_download_url"] for a in rel["assets"] if a["name"].endswith("_x11-static.zip"))
+        with zipfile.ZipFile(io.BytesIO(fetch(url))) as z:
+            c.wr(fe, "", 0o755)
+            with open(c.P(fe), "wb") as f:
+                f.write(z.read("pegasus-fe"))
+        mark(h("/.local/opt/pegasus"))
+    theme = h("/.config/pegasus-frontend/themes/pegasus-theme-reprise")
+    if not os.path.exists(c.P(theme)):
+        c.run("git", "clone", "-q", "--depth", "1", REPRISE, c.P(theme))
+        mark(theme)
+
+    # Skyscraper, built from pinned source
+    sky = h("/.local/opt/skyscraper/bin/Skyscraper")
+    if not os.path.exists(c.P(sky)):
+        tmp = tempfile.mkdtemp()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(fetch(SKY_URL, SKY_SHA))) as t:
+                t.extractall(tmp, filter="data")
+            src = os.path.join(tmp, "skyscraper-" + SKY_TAG)
+            c.run("sh", "-c", 'cd "$1" && PREFIX="$2" qmake6 && make -j"$(nproc)" && make install',
+                  "sh", src, c.P(h("/.local/opt/skyscraper")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        mark(h("/.local/opt/skyscraper"))
+    link = h("/.local/bin/Skyscraper")
+    if not os.path.lexists(c.P(link)):
+        os.makedirs(os.path.dirname(c.P(link)), exist_ok=True)
+        os.symlink(c.P(sky), c.P(link))
+        mark(link)
+    if not os.path.exists(c.P(h("/.skyscraper/config.ini"))):
+        c.run(c.P(sky), "--version", check=False)     # first run creates ~/.skyscraper
+    if not os.path.exists(c.P(h("/.skyscraper/config.ini"))):
+        raise c.Refuse("Skyscraper did not create ~/.skyscraper/config.ini")
+    sky_config(rom)
+
+    # Launcher and menu entry
+    with open(os.path.join(HERE, "pegasus-launch")) as f:      # from this repository, not the target
+        text = f.read()
+    c.wr(h("/.local/bin/pegasus-launch"), text.replace("ROM=" + ROM + "\n", "ROM=%s\n" % rom), 0o755)
+    mark(h("/.local/bin/pegasus-launch"))
+    c.wr(h("/.local/share/applications/pegasus-frontend.desktop"),
+         "[Desktop Entry]\nType=Application\nName=Pegasus\nComment=Game launcher for emulators and Steam\n"
+         "Exec=%s\nIcon=applications-games\nCategories=Game;\n" % h("/.local/bin/pegasus-launch"))
+    mark(h("/.local/share/applications/pegasus-frontend.desktop"))
+
+    # Pegasus reads one metadata file per system folder, plus the Steam list pegasus-launch writes
+    cfg = h("/.config/pegasus-frontend")
+    if "game_dirs" not in st:
+        st["game_dirs"] = c.rd(cfg + "/game_dirs.txt", "")
+    dirs = ["%s/%s" % (rom, folder) for _, folder, _ in SYSTEMS] + [cfg + "/steam"]
+    c.wr(cfg + "/game_dirs.txt", "\n".join(dirs) + "\n")
+    settings = c.rd(cfg + "/settings.txt", "")
+    if "steam_was" not in st:
+        st["steam_was"] = "providers.steam.enabled: false" not in settings
+    if re.search(r"^providers\.steam\.enabled:", settings, re.M):
+        settings = re.sub(r"^providers\.steam\.enabled:.*$", "providers.steam.enabled: false", settings, flags=re.M)
+    else:
+        settings += "providers.steam.enabled: false\n"
+    c.wr(cfg + "/settings.txt", settings)
+
+    c.wr(state_file(), json.dumps(st, sort_keys=True) + "\n")
+    print("installed. Next: put your screenscraper.fr login in ~/.skyscraper/config.ini (optional),")
+    print("then open Pegasus from the menu; the first start downloads artwork for every game.")
+
+
+def undo():
+    st = load_state()
+    if st is None:
+        raise c.Refuse("nothing recorded; pegasus-setup install was not run as this user")
+    for p in reversed(st["made"]):
+        q = c.P(p)
+        if os.path.islink(q) or os.path.isfile(q):
+            os.remove(q)
+        elif os.path.isdir(q):
+            shutil.rmtree(q)
+    p = h("/.skyscraper/config.ini")
+    if os.path.exists(c.P(p)):
+        c.wr(p, strip_block(c.rd(p)), 0o600)
+    cfg = h("/.config/pegasus-frontend")
+    c.wr(cfg + "/game_dirs.txt", st.get("game_dirs", ""))
+    if st.get("steam_was", True):
+        settings = c.rd(cfg + "/settings.txt", "")
+        c.wr(cfg + "/settings.txt", settings.replace("providers.steam.enabled: false", "providers.steam.enabled: true"))
+    c.rm(state_file())
+    print("undone. Flatpaks, cores, ROMs, artwork and ~/.skyscraper (cache and login) are kept.")
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] == "undo":
+        undo()
+    elif len(argv) in (2, 3) and argv[1] == "install":
+        install(os.path.abspath(argv[2]).rstrip("/") if len(argv) == 3 else ROM)
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except c.Refuse as e:
+        print("refused:", e, file=sys.stderr)
+        sys.exit(1)

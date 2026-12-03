@@ -19,6 +19,7 @@ apply, refuses when unsure, and can be undone.
 | steam-sd-mount | Steam SD card not mounted at boot | exactly one ext4 partition labelled `SteamSD` |
 | [deskflow-link](fixes/deskflow-link/README.md) | Want a Mac's keyboard and mouse on this PC | manual: optional |
 | [vnc-tailscale](fixes/vnc-tailscale/README.md) | Want to see this desktop from another computer | manual: optional, needs Tailscale |
+| [pegasus-games](fixes/pegasus-games/README.md) | Want retro games and Steam in one launcher, with box art | manual: optional, per user |
 
 **Reinstalling?** Follow [docs/fresh-install.md](docs/fresh-install.md). Games: [docs/steam.md](docs/steam.md).
 
@@ -31,7 +32,7 @@ sudo ./setup undo clock-utc           # reverts only what this tool recorded
 ```
 
 The HDMI fix is `manual` on purpose: it needs reboots and someone watching the screen. The gamepad is `manual`
-because it cannot be told from a real Xbox pad, and Waydroid, Deskflow and VNC because they are optional. The check cannot see a Windows
+because it cannot be told from a real Xbox pad, and Waydroid, Deskflow, VNC and the game launcher because they are optional. The check cannot see a Windows
 disk that is unplugged, or a drive you attach later.
 
 ## Scope and status

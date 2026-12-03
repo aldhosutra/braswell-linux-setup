@@ -31,6 +31,8 @@ installer format it.
 8. Optional, Android games: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md).
 9. Optional, remote access: [fixes/vnc-tailscale](../fixes/vnc-tailscale/README.md) first (it sets up Tailscale),
    then a Mac's keyboard and mouse with [fixes/deskflow-link](../fixes/deskflow-link/README.md).
-10. Run `./setup check` again, and test picture, sound, Wi-Fi, Bluetooth, gamepad and video.
+10. Optional, retro games and a launcher: [fixes/pegasus-games](../fixes/pegasus-games/README.md) (after step 7, so
+    the SD card is mounted; the ROMs, BIOS files and artwork on it are found again).
+11. Run `./setup check` again, and test picture, sound, Wi-Fi, Bluetooth, gamepad and video.
 
 Done by hand and deliberately not automated: nothing formats the SD card, edits the BIOS or reboots for you.

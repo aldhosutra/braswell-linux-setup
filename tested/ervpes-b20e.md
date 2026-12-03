@@ -49,4 +49,4 @@ resolving), which led to the Tailscale lookup and the failure log. See [fixes/de
 ## Not tested
 
 Suspend, Ethernet, a kernel update after the fix, and this repository's
-`apply`/`undo`, `gp200-setup`, `waydroid-setup`, `b20e-link`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.
+`apply`/`undo`, `gp200-setup`, `waydroid-setup`, `pegasus-setup`, `b20e-link`, HDMI `restore` and HDMI reboot steps: the fixes here were first made by hand.

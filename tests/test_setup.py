@@ -24,6 +24,7 @@ way = load("fixes/waydroid-x11/fix.py", "fway")
 hdmi = load("fixes/hdmi-ghost-edp/fix.py", "fhdmi")
 desk = load("fixes/deskflow-link/fix.py", "fdesk")
 vnc = load("fixes/vnc-tailscale/fix.py", "fvnc")
+peg = load("fixes/pegasus-games/fix.py", "fpeg")
 
 
 class Base(unittest.TestCase):
@@ -632,6 +633,124 @@ class TypeKeys(unittest.TestCase):
         r = subprocess.run([sys.executable, tool], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.assertIn("needs a terminal", r.stderr)
 
+
+
+class PegasusGames(Base):
+    HOME = "/home/u"
+    ROM = "/mnt/sd/ROM"
+
+    def tool(self):
+        import importlib.machinery, io, json, zipfile
+        path = os.path.join(TOP, "fixes/pegasus-games/pegasus-setup")
+        l = importlib.machinery.SourceFileLoader("pegasus_setup", path)
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pegasus_setup", l))
+        l.exec_module(m)
+        self.addCleanup(sys.modules.__setitem__, "common", c)
+        m.c = c
+        m.need_tools = lambda: None
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = self.HOME
+        self.addCleanup(os.environ.__setitem__, "HOME", old)
+
+        def zipped(name):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w") as z:
+                z.writestr(name, "binary")
+            return b.getvalue()
+
+        def fetch(url, sha=None):
+            self.calls.append("fetch " + url)
+            if url == m.PEGASUS_API:
+                return json.dumps({"assets": [{"name": "x_android.apk", "browser_download_url": "apk"},
+                                              {"name": "p_x11-static.zip", "browser_download_url": "pz"}]})
+            if url == "pz":
+                return zipped("pegasus-fe")
+            return zipped(url.rsplit("/", 1)[1][:-4])
+        m.fetch = fetch
+        os.makedirs(c.P(self.ROM))
+        self.w(self.HOME + "/.local/opt/skyscraper/bin/Skyscraper")     # skip the real build
+        self.w(self.HOME + "/.skyscraper/config.ini", "[main]\n; keep me\n")
+        self.w(self.HOME + "/.config/pegasus-frontend/game_dirs.txt", "/old\n")
+        self.w(self.HOME + "/.config/pegasus-frontend/settings.txt", "providers.steam.enabled: true\n")
+        return m
+
+    def test_never_automatic(self):
+        self.assertEqual(self.st(peg), "manual")
+        for f in (peg.apply, peg.undo):
+            with self.assertRaises(c.Refuse):
+                f()
+
+    def test_install_twice_and_undo(self):
+        t = self.tool()
+        t.install(self.ROM)
+        t.install(self.ROM)
+        H, cfg = self.HOME, c.rd(self.HOME + "/.skyscraper/config.ini")
+        self.assertEqual(cfg.count(t.BEGIN), 1)
+        self.assertIn('frontend="pegasus"', cfg)
+        self.assertIn('inputFolder="/mnt/sd/ROM/Sony PlayStation"', cfg)
+        self.assertIn(";userCreds=", cfg)
+        self.assertEqual(os.stat(c.P(H + "/.skyscraper/config.ini")).st_mode & 0o777, 0o600)
+        self.assertTrue(os.access(c.P(H + "/.local/opt/pegasus/pegasus-fe"), os.X_OK))
+        self.assertTrue(os.path.exists(c.P(H + "/.var/app/org.libretro.RetroArch/config/retroarch/cores/mgba_libretro.so")))
+        self.assertIn("ROM=/mnt/sd/ROM\n", c.rd(H + "/.local/bin/pegasus-launch"))
+        self.assertIn("/mnt/sd/ROM/Nintendo DS\n", c.rd(H + "/.config/pegasus-frontend/game_dirs.txt"))
+        self.assertIn("providers.steam.enabled: false", c.rd(H + "/.config/pegasus-frontend/settings.txt"))
+        self.assertTrue(any(x.startswith("flatpak override --user --filesystem=/mnt/sd/ROM") for x in self.calls))
+        t.undo()
+        cfg = c.rd(H + "/.skyscraper/config.ini")
+        self.assertNotIn(t.BEGIN, cfg)
+        self.assertIn("; keep me", cfg)
+        self.assertEqual(c.rd(H + "/.config/pegasus-frontend/game_dirs.txt"), "/old\n")
+        self.assertIn("providers.steam.enabled: true", c.rd(H + "/.config/pegasus-frontend/settings.txt"))
+        self.assertFalse(os.path.exists(c.P(H + "/.local/bin/pegasus-launch")))
+        self.assertFalse(os.path.exists(c.P(H + "/.local/opt/pegasus")))
+        self.assertTrue(os.path.exists(c.P(H + "/.local/opt/skyscraper/bin/Skyscraper")))   # was there before
+        with self.assertRaises(c.Refuse):
+            t.undo()
+
+    def test_refusals(self):
+        t = self.tool()
+        with self.assertRaises(c.Refuse):
+            t.install("/no/such/ROM")
+        self.w(self.HOME + "/.skyscraper/config.ini", "[main]\n[nds]\ninputFolder=x\n")
+        with self.assertRaises(c.Refuse):
+            t.install(self.ROM)
+
+    def test_systems_match_launcher(self):
+        import re
+        t = self.tool()
+        with open(os.path.join(TOP, "fixes/pegasus-games/pegasus-launch")) as f:
+            text = f.read()
+        sys_map = dict(re.findall(r'\[(\w+)\]="([^"]+)"', re.search(r"declare -A SYS=\((.*)\)", text).group(1)))
+        self.assertEqual(sys_map, {p: f for p, f, _ in t.SYSTEMS})
+        self.assertIn("ROM=%s\n" % t.ROM, text)
+
+
+class SteamList(unittest.TestCase):
+    def test_skips_tools_and_finds_art(self):
+        import subprocess
+        h = tempfile.mkdtemp()
+        steam, lib = h + "/.local/share/Steam", h + "/sd/Lib"
+        os.makedirs(steam + "/steamapps")
+        os.makedirs(lib + "/steamapps")
+        with open(steam + "/steamapps/libraryfolders.vdf", "w") as f:
+            f.write('"libraryfolders"\n{\n "0" { "path" "%s" }\n "1" { "path" "/gone" }\n "2" { "path" "%s" }\n}\n' % (steam, lib))
+        for d, appid, name in ((steam, 4183110, "Steam Linux Runtime 4.0"), (steam, 1493710, "Proton Experimental"),
+                               (lib, 228980, "Steamworks Common Redistributables"), (lib, 291550, "Brawlhalla")):
+            with open("%s/steamapps/appmanifest_%d.acf" % (d, appid), "w") as f:
+                f.write('"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n}\n' % (appid, name))
+        art = steam + "/appcache/librarycache/291550"
+        os.makedirs(art + "/abc")
+        for n in ("library_600x900.jpg", "logo.png", "abc/library_header.jpg"):
+            open(os.path.join(art, n), "w").close()
+        launcher = os.path.join(TOP, "fixes/pegasus-games/pegasus-launch")
+        subprocess.run(["bash", "-c", 'source "$1"; steam_list', "x", launcher], check=True, env={"HOME": h, "PATH": os.environ["PATH"]})
+        out = open(h + "/.config/pegasus-frontend/steam/metadata.pegasus.txt").read()
+        self.assertEqual(out.count("game: "), 1)
+        self.assertIn("launch: steam steam://rungameid/291550", out)
+        self.assertIn("assets.boxFront: %s/library_600x900.jpg" % art, out)
+        self.assertIn("assets.banner: %s/abc/library_header.jpg" % art, out)
+        self.assertNotIn("background", out)
 
 if __name__ == "__main__":
     unittest.main()

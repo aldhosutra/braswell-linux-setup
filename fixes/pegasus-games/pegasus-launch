@@ -1,0 +1,91 @@
+#!/bin/bash
+# pegasus-launch: start Pegasus. If games were added or removed in a ROM folder since
+# last time, first download their artwork with Skyscraper and rewrite that folder's
+# Pegasus metadata, showing a progress window while it works. Also rebuilds the
+# Steam collection from Steam's own files. Installed by pegasus-setup.
+set -u
+ROM=/mnt/steam-sd/ROM
+STATE="$HOME/.local/state/pegasus-launch"
+LOG="$STATE/last-scrape.log"
+# Skyscraper platform -> folder under $ROM. Keep in step with SYSTEMS in pegasus-setup.
+declare -A SYS=([nds]="Nintendo DS" [gba]="Nintendo GBA" [snes]="Nintendo SNES" [psx]="Sony PlayStation")
+
+# Game files only: Skyscraper's own output does not count as a change.
+fingerprint() {
+    find "$ROM/$1" -path "$ROM/$1/media" -prune -o -type f ! -name metadata.pegasus.txt -printf '%P %s\n' 2>/dev/null | sort | md5sum
+}
+
+scrape_changed() {
+    local p dir n SOURCE changed=()
+    for p in "${!SYS[@]}"; do
+        [ -d "$ROM/${SYS[$p]}" ] || continue
+        [ "$(fingerprint "${SYS[$p]}")" = "$(cat "$STATE/$p" 2>/dev/null)" ] || changed+=("$p")
+    done
+    [ ${#changed[@]} -gt 0 ] || return 0
+    if grep -q '^userCreds=' "$HOME/.skyscraper/config.ini" 2>/dev/null; then
+        SOURCE=screenscraper
+    else
+        SOURCE=thegamesdb
+    fi
+    : > "$LOG"
+    {
+        n=0
+        for p in "${changed[@]}"; do
+            dir="${SYS[$p]}"
+            echo "$(( n * 100 / ${#changed[@]} ))"
+            echo "# Downloading artwork for $dir…"
+            # Only games not already in Skyscraper's cache are looked up online.
+            if timeout 600 Skyscraper -p "$p" -s "$SOURCE" >>"$LOG" 2>&1 \
+               && Skyscraper -p "$p" >>"$LOG" 2>&1; then
+                fingerprint "$dir" > "$STATE/$p"
+            fi
+            n=$((n + 1))
+        done
+        echo 100
+    } | zenity --progress --title="Pegasus" --text="Checking for new games…" \
+               --percentage=0 --auto-close --no-cancel --width=420 2>/dev/null
+}
+
+# Steam collection, built here instead of by Pegasus's own Steam scan, which
+# lists newer Steam tools (e.g. Steam Linux Runtime 4.0) as games.
+# Artwork comes from Steam's local library cache, so nothing is downloaded.
+steam_list() {
+    local steam="$HOME/.local/share/Steam" out="$HOME/.config/pegasus-frontend/steam"
+    local cache="$steam/appcache/librarycache" lib acf id name art f
+    mkdir -p "$out"
+    {
+        echo "collection: Steam"
+        echo "shortname: steam"
+        echo
+        grep -o '"path"[[:space:]]*"[^"]*"' "$steam/steamapps/libraryfolders.vdf" 2>/dev/null | cut -d'"' -f4 |
+        while read -r lib; do
+            for acf in "$lib"/steamapps/appmanifest_*.acf; do
+                [ -f "$acf" ] || continue
+                id=$(grep -m1 '"appid"' "$acf" | cut -d'"' -f4)
+                name=$(grep -m1 '"name"' "$acf" | cut -d'"' -f4)
+                case "$name" in
+                    Proton*|"Steam Linux Runtime"*|"Steamworks Common Redistributables") continue ;;
+                esac
+                echo "game: $name"
+                echo "file: $acf"
+                echo "launch: steam steam://rungameid/$id"
+                for art in "boxFront library_600x900.jpg" "background library_hero.jpg" \
+                           "logo logo.png" "banner library_header.jpg" "banner header.jpg"; do
+                    f=$(find "$cache/$id" -name "${art#* }" -print -quit 2>/dev/null)
+                    [ -n "$f" ] && echo "assets.${art%% *}: $f"
+                done
+                echo
+            done
+        done
+    } > "$out/metadata.pegasus.txt"
+}
+
+main() {
+    mkdir -p "$STATE"
+    scrape_changed
+    steam_list
+    exec "$HOME/.local/opt/pegasus/pegasus-fe" "$@"
+}
+
+# Run only when executed, so tests can source the functions.
+[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"
