@@ -3,6 +3,7 @@
 
   gamepad-fix            test the pad; reconnect it, or re-pair it if needed
   gamepad-fix --repair   skip the test and go straight to re-pairing
+  gamepad-fix --disconnect   force the PC to drop a stuck pad, then reconnect it
   gamepad-fix --status   only show the state, change nothing
 
 Needs no password. "Connected" is not enough: the pad only works when it is
@@ -36,6 +37,16 @@ def ask(text):
     except (EOFError, KeyboardInterrupt):
         say("\nStopped.")
         sys.exit(1)
+
+
+def confirm(text):
+    """Ask a yes/no question; Enter means yes."""
+    try:
+        answer = input(f"\n>>> {text} [Y/n] ")
+    except (EOFError, KeyboardInterrupt):
+        say("\nStopped.")
+        sys.exit(1)
+    return answer.strip().lower() in ("", "y", "yes")
 
 
 def info():
@@ -112,6 +123,25 @@ def finish():
         say("\nOK - the gamepad works. If the game ignores it, restart the game.")
         return True
     say("No button press arrived.")
+    return False
+
+
+def disconnect():
+    """Drop the link from the PC side, for a pad that is stuck and will not turn off.
+    This broke the pairing before; the re-pairing below fixes that."""
+    say("Force-disconnecting the gamepad from the PC...")
+    subprocess.run(["bluetoothctl", "disconnect", MAC], capture_output=True, timeout=20)
+    if wait(lambda: info().get("Connected") != "yes", 10):
+        say("Disconnected.")
+        return True
+    say("Still connected. Turning Bluetooth off and on...")
+    subprocess.run(["bluetoothctl", "power", "off"], capture_output=True, timeout=20)
+    time.sleep(3)
+    subprocess.run(["bluetoothctl", "power", "on"], capture_output=True, timeout=20)
+    if wait(lambda: info().get("Connected") != "yes", 10):
+        say("Disconnected.")
+        return True
+    say("Could not disconnect it. Hold the gamepad's Xbox button for 10 seconds to force it off.")
     return False
 
 
@@ -203,7 +233,7 @@ def pair():
 
 def main():
     args = sys.argv[1:]
-    if args not in ([], ["--repair"], ["--status"]):
+    if args not in ([], ["--repair"], ["--status"], ["--disconnect"]):
         say(__doc__.strip())
         return 2
     if not MAC:
@@ -213,11 +243,16 @@ def main():
     status()
     if args == ["--status"]:
         return 0
-    if not args:
+    if args == ["--disconnect"]:
+        disconnect()
+    elif not args:
         if ready() and finish():
             return 0
-        if info().get("Bonded") == "yes" and reconnect():
-            return 0
+        if info().get("Connected") == "yes" and confirm(
+                "The gamepad is connected but not working. Force-disconnect it from the PC?"):
+            disconnect()
+    if args != ["--repair"] and info().get("Bonded") == "yes" and reconnect():
+        return 0
     for _ in range(2):
         if repair():
             return 0
