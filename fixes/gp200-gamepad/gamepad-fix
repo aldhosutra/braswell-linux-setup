@@ -3,7 +3,8 @@
 
   gamepad-fix            test the pad; reconnect it, or re-pair it if needed
   gamepad-fix --repair   skip the test and go straight to re-pairing
-  gamepad-fix --disconnect   only force the PC to drop a stuck pad; press its Xbox button to reconnect
+  gamepad-fix --disconnect   quick reset: drop a stuck pad, wait for its Xbox button, re-pair
+                             only if the pairing broke
   gamepad-fix --status   only show the state, change nothing
 
 Needs no password. "Connected" is not enough: the pad only works when it is
@@ -231,6 +232,28 @@ def pair():
     return True
 
 
+def quick_reset():
+    """Drop a stuck pad from the PC side and watch it come back. On this pad a PC-side
+    disconnect sometimes breaks the pairing: the pad then connects and the PC drops it
+    within about 4 seconds ("Authentication Failure"), so in that case re-pair at once."""
+    if info().get("Connected") == "yes" and not disconnect():
+        return 1
+    say("\n>>> Press the gamepad's Xbox button to reconnect (waiting up to 30 seconds)...")
+    if not wait(lambda: info().get("Connected") == "yes", 30):
+        say("It did not come back. Press the Xbox button again, or run gamepad-fix.")
+        return 1
+    say("Connected. Checking that it stays connected (10 seconds)...")
+    if not wait(lambda: info().get("Connected") != "yes", 10):
+        say("OK - it stays connected. The driver takes up to 25 seconds, then it works.")
+        return 0
+    say("It was dropped again at once: the pairing broke.")
+    for _ in range(2):
+        if repair():
+            return 0
+    say("\nNOT FIXED. Charge the gamepad, turn Bluetooth off and on, and try again.")
+    return 1
+
+
 def main():
     args = sys.argv[1:]
     if args not in ([], ["--repair"], ["--status"], ["--disconnect"]):
@@ -244,13 +267,7 @@ def main():
     if args == ["--status"]:
         return 0
     if args == ["--disconnect"]:
-        if info().get("Connected") != "yes":
-            say("Not connected; nothing to disconnect.")
-            return 0
-        if disconnect():
-            say("Press the gamepad's Xbox button (or turn it off and on) to reconnect.")
-            return 0
-        return 1
+        return quick_reset()
     if not args:
         if ready() and finish():
             return 0

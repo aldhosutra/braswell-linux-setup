@@ -23,8 +23,9 @@ with a **Fix Gamepad** menu entry.
 - The driver takes 20 to 25 seconds after connecting to switch to xpadneo. Wait before judging buttons.
 - Turn the pad off with its own button. Disconnecting from the PC broke the pairing twice.
 - If the pad is connected but stuck, `gamepad-fix` offers to force-disconnect it from the PC; if that fails, it turns
-  Bluetooth off and on. It then reconnects, or re-pairs. `gamepad-fix --disconnect` only does the disconnect, with no
-  questions: a quick reset, after which the Xbox button reconnects the pad.
+  Bluetooth off and on. It then reconnects, or re-pairs. `gamepad-fix --disconnect` is the quick reset: it drops the pad,
+  waits for its Xbox button, and re-pairs only if the PC rejects the pad again at once ("Authentication Failure":
+  on this pad a PC-side disconnect sometimes breaks the pairing).
 - Firefox shows X and Y swapped, although the Linux codes are right. Steam works, and rumble works and stops.
 - Mid-game drops may come from the Wi-Fi/Bluetooth combo card: see `wifi-power-save`, or try `wifi-fix reset`.
 

@@ -808,5 +808,58 @@ class SteamGame(unittest.TestCase):
         self.assertFalse(os.path.exists("/proc/%s" % waiter[0]) and "Z" not in open("/proc/%s/stat" % waiter[0]).read().split()[2])
         self.assertIsNone(game.poll())          # the game keeps running
 
+
+class GamepadQuickReset(unittest.TestCase):
+    """gamepad-fix --disconnect against a fake bluetoothctl that replays a timeline after the disconnect."""
+    FAKE = """#!/bin/sh
+D=$(dirname "$0")
+case "$1" in
+  disconnect) date +%s > "$D/t0" ;;
+  info)
+    echo "Paired: yes"; echo "Bonded: yes"
+    if [ ! -f "$D/t0" ]; then echo "Connected: $START"; exit; fi
+    e=$(( $(date +%s) - $(cat "$D/t0") ))
+    case "$MODE" in
+      stable) [ $e -ge 2 ] && echo "Connected: yes" || echo "Connected: no" ;;
+      broken) [ $e -ge 2 ] && [ $e -lt 4 ] && echo "Connected: yes" || echo "Connected: no" ;;
+      gone) echo "Connected: no" ;;
+    esac ;;
+esac
+"""
+
+    def run_tool(self, mode, start="yes"):
+        import subprocess
+        d = tempfile.mkdtemp()
+        with open(d + "/bluetoothctl", "w") as f:
+            f.write(self.FAKE)
+        os.chmod(d + "/bluetoothctl", 0o755)
+        with open(d + "/conf", "w") as f:
+            f.write("MAC=AA:BB:CC:DD:EE:FF\n")
+        env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], MODE=mode, START=start,
+                   GAMEPAD_FIX_CONF=d + "/conf", GAMEPAD_FIX_SYS=d + "/sys")
+        r = subprocess.run([sys.executable, os.path.join(TOP, "fixes/gp200-gamepad/gamepad-fix"), "--disconnect"],
+                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=90)
+        return r.returncode, r.stdout
+
+    def test_reconnects_and_stays(self):
+        code, out = self.run_tool("stable")
+        self.assertEqual(code, 0)
+        self.assertIn("Disconnected.", out)
+        self.assertIn("it stays connected", out)
+        self.assertNotIn("Re-pairing", out)
+
+    def test_broken_pairing_goes_to_repair(self):
+        code, out = self.run_tool("broken")
+        self.assertIn("the pairing broke", out)
+        self.assertIn("Re-pairing", out)          # then stops: no keyboard in the test
+        self.assertEqual(code, 1)
+
+    def test_already_disconnected_only_waits(self):
+        code, out = self.run_tool("gone", start="no")
+        self.assertNotIn("Force-disconnecting", out)
+        self.assertIn("did not come back", out)
+        self.assertEqual(code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
