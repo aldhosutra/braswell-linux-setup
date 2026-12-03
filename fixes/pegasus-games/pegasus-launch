@@ -47,37 +47,154 @@ scrape_changed() {
 }
 
 # Steam collection, built here instead of by Pegasus's own Steam scan, which
-# lists newer Steam tools (e.g. Steam Linux Runtime 4.0) as games.
-# Artwork comes from Steam's local library cache, so nothing is downloaded.
+# lists newer Steam tools (e.g. Steam Linux Runtime 4.0) as games. Cover, logo
+# and background come from Steam's local library cache. Description, release
+# date, developer, genres and up to 4 screenshots come from the Steam store,
+# downloaded once per game into ~/.local/share/pegasus-launch/steam/<appid>/.
+read -r -d '' STEAM_PY <<'PY'
+import datetime, html, json, os, re, sys, urllib.request
+H = os.environ["HOME"]
+STEAM = H + "/.local/share/Steam"
+CACHE = STEAM + "/appcache/librarycache"
+SAVED = H + "/.local/share/pegasus-launch/steam"
+OUT = H + "/.config/pegasus-frontend/steam/metadata.pegasus.txt"
+STORE = os.environ.get("PEGASUS_STEAM_STORE", "https://store.steampowered.com/api/appdetails?l=english&cc=us&appids=")
+TOOLS = re.compile(r"^(Proton|Steam Linux Runtime|Steamworks Common Redistributables)")
+SHOTS = 4
+
+
+def games():
+    try:
+        vdf = open(STEAM + "/steamapps/libraryfolders.vdf").read()
+    except OSError:
+        return []
+    out = []
+    for lib in re.findall(r'"path"\s*"([^"]*)"', vdf):
+        try:
+            names = sorted(os.listdir(lib + "/steamapps"))
+        except OSError:
+            continue
+        for n in names:
+            if not re.match(r"appmanifest_\d+\.acf$", n):
+                continue
+            acf = "%s/steamapps/%s" % (lib, n)
+            text = open(acf, errors="replace").read()
+            appid = re.search(r'"appid"\s*"(\d+)"', text)
+            name = re.search(r'"name"\s*"([^"]*)"', text)
+            if appid and name and not TOOLS.match(name.group(1)):
+                out.append((appid.group(1), name.group(1), acf))
+    return out
+
+
+def missing():
+    return [g for g in games() if not os.path.exists("%s/%s/details.json" % (SAVED, g[0]))]
+
+
+def fetch():
+    todo = missing()
+    for i, (appid, name, _) in enumerate(todo):
+        print(i * 100 // len(todo))
+        print("# Downloading Steam details for %s…" % name, flush=True)
+        d = "%s/%s" % (SAVED, appid)
+        try:
+            with urllib.request.urlopen(STORE + appid, timeout=15) as r:
+                entry = json.load(r).get(appid, {})
+            data = entry.get("data", {}) if entry.get("success") else {}
+            os.makedirs(d, exist_ok=True)
+            for k, s in enumerate(data.get("screenshots", [])[:SHOTS]):
+                f = "%s/screenshot-%d.jpg" % (d, k + 1)
+                if not os.path.exists(f):
+                    with urllib.request.urlopen(s["path_full"], timeout=30) as r, open(f + ".part", "wb") as o:
+                        o.write(r.read())
+                    os.replace(f + ".part", f)
+            with open(d + "/details.json.part", "w") as o:
+                json.dump(data, o)
+            os.replace(d + "/details.json.part", d + "/details.json")   # written last: marks the game done
+        except (OSError, ValueError) as e:
+            print("Steam details for %s not downloaded: %s" % (name, e), file=sys.stderr)
+    print(100)
+
+
+def text(s):
+    s = re.sub(r"<br\s*/?>|</p>|</h\d>|</li>", "\n", s or "", flags=re.I)
+    s = html.unescape(re.sub(r"<[^>]+>", "", s))
+    paras = [" ".join(p.split()) for p in re.split(r"\n\s*\n|\n", s)]
+    return [p for p in paras if p]
+
+
+def multiline(key, lines):
+    if not lines:
+        return []
+    return ["%s: %s" % (key, lines[0])] + ["  " + (l or ".") for l in lines[1:]]
+
+
+def release(s):
+    for fmt in ("%b %d, %Y", "%d %b, %Y", "%B %d, %Y", "%d %B, %Y"):
+        try:
+            return datetime.datetime.strptime(s, fmt).date().isoformat()
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def find(appid, name):
+    for root, _, files in os.walk("%s/%s" % (CACHE, appid)):
+        if name in files:
+            return os.path.join(root, name)
+    return None
+
+
+def write():
+    out = ["collection: Steam", "shortname: steam", ""]
+    for appid, name, acf in games():
+        out += ["game: " + name, "file: " + acf, "launch: steam steam://rungameid/" + appid]
+        d = "%s/%s" % (SAVED, appid)
+        try:
+            data = json.load(open(d + "/details.json"))
+        except (OSError, ValueError):
+            data = {}
+        if data.get("short_description"):
+            out.append("summary: " + " ".join(text(data["short_description"])))
+        body = text(data.get("about_the_game") or data.get("detailed_description"))
+        out += multiline("description", [l for p in body for l in (p, "")][:-1])
+        date = release((data.get("release_date") or {}).get("date"))
+        if date:
+            out.append("release: " + date)
+        for key in ("developers", "publishers"):
+            if data.get(key):
+                out.append("%s: %s" % (key[:-1], ", ".join(data[key])))
+        if data.get("genres"):
+            out.append("genre: " + ", ".join(g["description"] for g in data["genres"]))
+        for key, f in (("boxFront", "library_600x900.jpg"), ("background", "library_hero.jpg"), ("logo", "logo.png")):
+            p = find(appid, f)
+            if p:
+                out.append("assets.%s: %s" % (key, p))
+        banner = find(appid, "library_header.jpg") or find(appid, "header.jpg")
+        if banner:
+            out.append("assets.banner: " + banner)
+        shots = sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if re.match(r"screenshot-\d+\.jpg$", f))
+        out += multiline("assets.screenshot", ["%s/%s" % (d, f) for f in shots])
+        out.append("")
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT + ".part", "w") as o:
+        o.write("\n".join(out) + "\n")
+    os.replace(OUT + ".part", OUT)
+
+
+cmd = sys.argv[1]
+if cmd == "missing":
+    sys.exit(0 if missing() else 1)
+{"fetch": fetch, "write": write}[cmd]()
+PY
+
 steam_list() {
-    local steam="$HOME/.local/share/Steam" out="$HOME/.config/pegasus-frontend/steam"
-    local cache="$steam/appcache/librarycache" lib acf id name art f
-    mkdir -p "$out"
-    {
-        echo "collection: Steam"
-        echo "shortname: steam"
-        echo
-        grep -o '"path"[[:space:]]*"[^"]*"' "$steam/steamapps/libraryfolders.vdf" 2>/dev/null | cut -d'"' -f4 |
-        while read -r lib; do
-            for acf in "$lib"/steamapps/appmanifest_*.acf; do
-                [ -f "$acf" ] || continue
-                id=$(grep -m1 '"appid"' "$acf" | cut -d'"' -f4)
-                name=$(grep -m1 '"name"' "$acf" | cut -d'"' -f4)
-                case "$name" in
-                    Proton*|"Steam Linux Runtime"*|"Steamworks Common Redistributables") continue ;;
-                esac
-                echo "game: $name"
-                echo "file: $acf"
-                echo "launch: steam steam://rungameid/$id"
-                for art in "boxFront library_600x900.jpg" "background library_hero.jpg" \
-                           "logo logo.png" "banner library_header.jpg" "banner header.jpg"; do
-                    f=$(find "$cache/$id" -name "${art#* }" -print -quit 2>/dev/null)
-                    [ -n "$f" ] && echo "assets.${art%% *}: $f"
-                done
-                echo
-            done
-        done
-    } > "$out/metadata.pegasus.txt"
+    mkdir -p "$STATE"
+    if python3 -c "$STEAM_PY" missing; then
+        python3 -c "$STEAM_PY" fetch 2>>"$LOG" |
+            { zenity --progress --title="Pegasus" --text="Checking Steam games…" \
+                     --percentage=0 --auto-close --no-cancel --width=420 2>/dev/null || cat >/dev/null; }
+    fi
+    python3 -c "$STEAM_PY" write
 }
 
 main() {

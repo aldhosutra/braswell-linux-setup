@@ -727,30 +727,50 @@ class PegasusGames(Base):
 
 
 class SteamList(unittest.TestCase):
-    def test_skips_tools_and_finds_art(self):
-        import subprocess
+    def test_skips_tools_finds_art_and_store_details(self):
+        import json, subprocess
         h = tempfile.mkdtemp()
-        steam, lib = h + "/.local/share/Steam", h + "/sd/Lib"
-        os.makedirs(steam + "/steamapps")
-        os.makedirs(lib + "/steamapps")
+        steam, lib, store = h + "/.local/share/Steam", h + "/sd/Lib", h + "/store"
+        for d in (steam + "/steamapps", lib + "/steamapps", store):
+            os.makedirs(d)
         with open(steam + "/steamapps/libraryfolders.vdf", "w") as f:
             f.write('"libraryfolders"\n{\n "0" { "path" "%s" }\n "1" { "path" "/gone" }\n "2" { "path" "%s" }\n}\n' % (steam, lib))
         for d, appid, name in ((steam, 4183110, "Steam Linux Runtime 4.0"), (steam, 1493710, "Proton Experimental"),
-                               (lib, 228980, "Steamworks Common Redistributables"), (lib, 291550, "Brawlhalla")):
+                               (lib, 228980, "Steamworks Common Redistributables"), (lib, 291550, "Brawlhalla"),
+                               (lib, 383980, "Offline Game")):
             with open("%s/steamapps/appmanifest_%d.acf" % (d, appid), "w") as f:
                 f.write('"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n}\n' % (appid, name))
         art = steam + "/appcache/librarycache/291550"
         os.makedirs(art + "/abc")
         for n in ("library_600x900.jpg", "logo.png", "abc/library_header.jpg"):
             open(os.path.join(art, n), "w").close()
+        open(store + "/shot.jpg", "w").close()
+        shots = [{"path_full": "file://%s/shot.jpg" % store}] * 6
+        with open(store + "/app-291550", "w") as f:
+            json.dump({"291550": {"success": True, "data": {
+                "short_description": "Fight &amp; win.", "about_the_game": "<p>First</p><br>Second <b>part</b>",
+                "release_date": {"date": "Oct 17, 2017"}, "developers": ["Dev"], "publishers": ["Pub"],
+                "genres": [{"description": "Action"}, {"description": "Indie"}], "screenshots": shots}}}, f)
+        # app-383980 is missing: that game stays without details and is tried again next time
+        env = {"HOME": h, "PATH": os.environ["PATH"], "PEGASUS_STEAM_STORE": "file://%s/app-" % store}
         launcher = os.path.join(TOP, "fixes/pegasus-games/pegasus-launch")
-        subprocess.run(["bash", "-c", 'source "$1"; steam_list', "x", launcher], check=True, env={"HOME": h, "PATH": os.environ["PATH"]})
+        for _ in range(2):
+            subprocess.run(["bash", "-c", 'source "$1"; steam_list', "x", launcher], check=True, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         out = open(h + "/.config/pegasus-frontend/steam/metadata.pegasus.txt").read()
-        self.assertEqual(out.count("game: "), 1)
+        self.assertEqual(out.count("game: "), 2)
+        self.assertNotIn("Runtime", out)
         self.assertIn("launch: steam steam://rungameid/291550", out)
+        self.assertIn("summary: Fight & win.\n", out)
+        self.assertIn("description: First\n  .\n  Second part\n", out)
+        self.assertIn("release: 2017-10-17\ndeveloper: Dev\npublisher: Pub\ngenre: Action, Indie\n", out)
         self.assertIn("assets.boxFront: %s/library_600x900.jpg" % art, out)
         self.assertIn("assets.banner: %s/abc/library_header.jpg" % art, out)
-        self.assertNotIn("background", out)
+        saved = h + "/.local/share/pegasus-launch/steam"
+        self.assertIn("assets.screenshot: %s/291550/screenshot-1.jpg\n" % saved, out)
+        self.assertIn("  %s/291550/screenshot-4.jpg\n" % saved, out)
+        self.assertNotIn("screenshot-5", out)
+        self.assertFalse(os.path.exists(saved + "/383980/details.json"))
 
 if __name__ == "__main__":
     unittest.main()

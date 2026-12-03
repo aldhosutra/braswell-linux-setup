@@ -19,7 +19,11 @@ Retro games and Steam in one controller-friendly launcher, with box art download
    still opens, and it tries again next time. Log: `~/.local/state/pegasus-launch/last-scrape.log`.
 3. Writes the Steam collection from Steam's own files, skipping Proton, the Steam Linux Runtimes and the
    redistributables. Pegasus's built-in Steam scan is turned off, because it shows Steam Linux Runtime 4.0 as a game.
-   Steam art comes from Steam's local cache; Steam games have no description text.
+   Cover, logo and background come from Steam's local cache. Summary, description, release date, developer, genres
+   and 4 screenshots come from the Steam store (no key needed), downloaded once per new game into
+   `~/.local/share/pegasus-launch/steam/` with the same progress window; a game that fails is tried again next time.
+
+Every retro game gets a description and screenshot from Skyscraper.
 
 ## Install
 
@@ -68,7 +72,7 @@ Switched to ScreenScraper after a TheGamesDB run? Redo everything once:
 ## Undo
 
 `fixes/pegasus-games/pegasus-setup undo` removes Pegasus, the theme, Skyscraper, `pegasus-launch` and its menu entry,
-the config block, and puts Pegasus's game folders and Steam scan back. Kept: Flatpaks, cores, ROMs and their
+the config block, and puts Pegasus's game folders and Steam scan back. Kept: downloaded Steam details, Flatpaks, cores, ROMs and their
 artwork, and `~/.skyscraper` (cache and login).
 
 ## Tested
