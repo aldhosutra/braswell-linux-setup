@@ -4,6 +4,8 @@
 # Pegasus metadata, showing a progress window while it works. Also rebuilds the
 # Steam collection from Steam's own files. Installed by pegasus-setup.
 set -u
+# The menu entry starts this without ~/.local/bin on PATH, where Skyscraper lives.
+export PATH="$HOME/.local/bin:$PATH"
 ROM=/mnt/steam-sd/ROM
 STATE="$HOME/.local/state/pegasus-launch"
 LOG="$STATE/last-scrape.log"
