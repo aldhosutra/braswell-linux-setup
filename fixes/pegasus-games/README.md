@@ -22,6 +22,8 @@ Retro games and Steam in one controller-friendly launcher, with box art download
    Cover, logo and background come from Steam's local cache. Summary, description, release date, developer, genres
    and 4 screenshots come from the Steam store (no key needed), downloaded once per new game into
    `~/.local/share/pegasus-launch/steam/` with the same progress window; a game that fails is tried again next time.
+   Steam games start through `pegasus-launch steam-game APPID`, which hands the game to Steam in the background and
+   returns when the game ends, so Pegasus comes back without quitting Steam. If Pegasus closes first, it stops waiting.
 
 Every retro game gets a description and screenshot from Skyscraper.
 

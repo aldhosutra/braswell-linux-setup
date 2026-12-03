@@ -147,7 +147,7 @@ def find(appid, name):
 def write():
     out = ["collection: Steam", "shortname: steam", ""]
     for appid, name, acf in games():
-        out += ["game: " + name, "file: " + acf, "launch: steam steam://rungameid/" + appid]
+        out += ["game: " + name, "file: " + acf, "launch: %s/.local/bin/pegasus-launch steam-game %s" % (H, appid)]
         d = "%s/%s" % (SAVED, appid)
         try:
             data = json.load(open(d + "/details.json"))
@@ -197,7 +197,40 @@ steam_list() {
     python3 -c "$STEAM_PY" write
 }
 
+# Start a Steam game for Pegasus and return when the game ends. Plain
+# "steam steam://rungameid/ID" becomes the Steam client itself when Steam was
+# not running, so Pegasus would stay hidden until Steam is quit from the tray.
+# If Pegasus closes or is killed meanwhile, this stops waiting at once (the
+# game keeps running).
+steam_game() {
+    local id=$1 parent=$PPID i
+    local tag="SteamLaunch AppId=$id( |$)"
+    pegasus_alive() { [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$parent" ]; }
+    running() { pgrep -u "$(id -u)" -f "$tag" >/dev/null; }
+    setsid -f steam -silent "steam://rungameid/$id" >/dev/null 2>&1
+    # Allow 3 minutes for Steam to start, update and launch the game.
+    for i in $(seq 180); do
+        pegasus_alive || return 0
+        running && break
+        sleep 1
+    done
+    # Steam may run a short first-time setup step under the same tag just
+    # before the game, so the game counts as ended only after 5 s without it.
+    while pegasus_alive; do
+        if running; then
+            sleep 2
+            continue
+        fi
+        sleep 5
+        running || break
+    done
+}
+
 main() {
+    if [ "${1:-}" = steam-game ] && [ -n "${2:-}" ]; then
+        steam_game "$2"
+        exit 0
+    fi
     mkdir -p "$STATE"
     scrape_changed
     steam_list
@@ -205,4 +238,5 @@ main() {
 }
 
 # Run only when executed, so tests can source the functions.
+# 'pegasus-launch steam-game APPID' is what the Steam collection's launch lines run.
 [ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"

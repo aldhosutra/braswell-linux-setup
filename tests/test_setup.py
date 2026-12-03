@@ -760,7 +760,7 @@ class SteamList(unittest.TestCase):
         out = open(h + "/.config/pegasus-frontend/steam/metadata.pegasus.txt").read()
         self.assertEqual(out.count("game: "), 2)
         self.assertNotIn("Runtime", out)
-        self.assertIn("launch: steam steam://rungameid/291550", out)
+        self.assertIn("launch: %s/.local/bin/pegasus-launch steam-game 291550" % h, out)
         self.assertIn("summary: Fight & win.\n", out)
         self.assertIn("description: First\n  .\n  Second part\n", out)
         self.assertIn("release: 2017-10-17\ndeveloper: Dev\npublisher: Pub\ngenre: Action, Indie\n", out)
@@ -771,6 +771,42 @@ class SteamList(unittest.TestCase):
         self.assertIn("  %s/291550/screenshot-4.jpg\n" % saved, out)
         self.assertNotIn("screenshot-5", out)
         self.assertFalse(os.path.exists(saved + "/383980/details.json"))
+
+
+class SteamGame(unittest.TestCase):
+    """pegasus-launch steam-game: return when the game ends, or at once when Pegasus is gone."""
+    LAUNCHER = os.path.join(TOP, "fixes/pegasus-games/pegasus-launch")
+    RUN = 'source "$1"; steam() { :; }; setsid() { :; }; steam_game "$2"'
+
+    def fake_game(self, seconds):
+        import subprocess, random
+        appid = str(random.randint(800000, 899999))
+        tag = "reaper Steam" + "Launch AppId=%s -- fake" % appid     # never whole in any command line here
+        g = subprocess.Popen(["bash", "-c", 'exec -a "$1" sleep "$2"', "x", tag, str(seconds)])
+        self.addCleanup(g.kill)
+        return appid, g
+
+    def test_returns_after_game_ends(self):
+        import subprocess, time
+        appid, _ = self.fake_game(2)
+        time.sleep(0.3)
+        t0 = time.time()
+        subprocess.run(["bash", "-c", self.RUN, "x", self.LAUNCHER, appid], timeout=30, check=True)
+        self.assertTrue(5 < time.time() - t0 < 12)
+
+    def test_stops_waiting_when_pegasus_is_gone(self):
+        import subprocess, time
+        appid, game = self.fake_game(60)
+        time.sleep(0.3)
+        pegasus = subprocess.Popen(["bash", "-c", 'bash -c "$1" x "$2" "$3" & wait', "x", self.RUN, self.LAUNCHER, appid])
+        time.sleep(2)
+        waiter = subprocess.run(["pgrep", "-P", str(pegasus.pid)], stdout=subprocess.PIPE, text=True).stdout.split()
+        self.assertEqual(len(waiter), 1)
+        pegasus.kill()
+        pegasus.wait()
+        time.sleep(3)
+        self.assertFalse(os.path.exists("/proc/%s" % waiter[0]) and "Z" not in open("/proc/%s/stat" % waiter[0]).read().split()[2])
+        self.assertIsNone(game.poll())          # the game keeps running
 
 if __name__ == "__main__":
     unittest.main()
