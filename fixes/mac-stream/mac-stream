@@ -6,6 +6,8 @@
 #   mac-stream pair HOST PIN   pair Moonlight with HOST's Sunshine using PIN
 #                              (the Mac enters the same PIN into Sunshine)
 #   mac-stream status          show whether a stream is running, and its recent log
+#   mac-stream mode            print the TV's current mode, e.g. "1280x720 60" (the Mac
+#                              sizes its virtual 16:9 screen from it)
 #   mac-stream wait            return when the stream ends (the Mac's b20e-stream
 #                              session holds this open over SSH)
 # start exits with code 3 when HOST is not paired yet.
@@ -118,6 +120,7 @@ case "${1:-}" in
     pair)   pair "${2:-}" "${3:-}" ;;
     status) status ;;
     wait)   wait_end ;;
+    mode)   tv_mode ;;
     help|-h|--help) usage ;;
     *) echo "Unknown command: ${1:-}" >&2; usage >&2; exit 2 ;;
 esac

@@ -5,15 +5,17 @@
 #   b20e-stream          stream, and keep this window as the session: Control-C or closing
 #                        the window stops everything; ends by itself if the stream ends on
 #                        the TV side
-#   b20e-stream start    start Sunshine if needed, send sound to it, pause AirDrop/Handoff
+#   b20e-stream start    switch the Mac's screen to the TV's 16:9 shape (no black bars),
+#                        start Sunshine if needed, send sound to it, pause AirDrop/Handoff
 #                        (AWDL, whose channel hopping makes the stream stutter), and open
 #                        the stream on the TV; pairs with the B20E the first time by itself
-#   b20e-stream stop     end the stream, then undo what start changed: sound, AWDL, and
-#                        Sunshine (quit only if b20e-stream started it)
+#   b20e-stream stop     end the stream, then undo what start changed: screen, sound, AWDL,
+#                        and Sunshine (quit only if b20e-stream started it)
 #                        (start and stop are for scripts; the bare command is the usual way)
 #   b20e-stream status   show Sunshine here and the stream on the B20E
 #   b20e-stream pair     pair again (normally start does this when needed)
-#   b20e-stream update   replace this script with the copy kept on the B20E
+#   b20e-stream update   replace this script with the copy kept on the B20E, and build the
+#                        16:9 screen helper (b20e-screen) from the source kept there
 #   b20e-stream help     show this help
 #
 # Pausing AWDL needs sudo, so streaming asks for your Mac password; in a session, AWDL comes
@@ -35,10 +37,12 @@ WEB=https://localhost:47990                   # Sunshine's web page and API
 SINK="BlackHole 2ch"
 STREAM='~/.local/bin/mac-stream'
 SOURCE='~/.local/share/mac-stream/b20e-stream'   # on the B20E, used by "update"
+SCREEN_SOURCE='~/.local/share/mac-stream/b20e-screen.m'   # on the B20E; "update" builds it here
+SCREEN="$HOME/.local/share/b20e-stream/b20e-screen"
 CREDS_FILE="$HOME/.config/b20e-stream"
 SUN_CONF="$HOME/.config/sunshine/sunshine.conf"
 SUN_STATE="$HOME/.config/sunshine/sunshine_state.json"
-STATE="${TMPDIR:-/tmp}/b20e-stream.$(id -u)"     # .sunshine (pid we started), .audio, .awdl, .log
+STATE="${TMPDIR:-/tmp}/b20e-stream.$(id -u)"     # .sunshine (pid we started), .audio, .awdl, .screen, .log
 B20E="${B20E:-$(cat ~/.config/b20e-link 2>/dev/null)}"
 if [ -z "$B20E" ]; then
     echo "Set the B20E's SSH address once, for example:" >&2
@@ -163,6 +167,64 @@ awdl_back() {
         echo "AirDrop/Handoff back on."
 }
 
+# A MacBook screen is 16:10, a TV 16:9: without this the TV shows black bars left and right.
+# b20e-screen makes a virtual screen in the TV's mode and has the built-in display mirror it;
+# when b20e-screen ends, the virtual screen goes and the built-in display is as before.
+screen_on() {
+    [ -x "$SCREEN" ] || { echo "No 16:9 screen helper yet ('b20e-stream update' builds it): the TV shows black bars."; return 0; }
+    pid=$(cat "$STATE.screen" 2>/dev/null) && kill -0 "$pid" 2>/dev/null && return 0
+    mode=$(remote "$STREAM mode" 2>/dev/null)
+    w=${mode%%x*}; h=${mode#*x}; h=${h%% *}
+    case "$w$h" in ''|*[!0-9]*) w=1280; h=720 ;; esac
+    "$SCREEN" "$w" "$h" > "$STATE.screen.log" 2>&1 &
+    pid=$!
+    i=0
+    until grep -q mirrors "$STATE.screen.log" 2>/dev/null; do
+        if ! kill -0 "$pid" 2>/dev/null || [ "$i" -ge 50 ]; then
+            kill "$pid" 2>/dev/null
+            echo "The 16:9 screen did not start; the TV shows black bars:" >&2
+            tail -3 "$STATE.screen.log" >&2
+            return 0
+        fi
+        sleep 0.1; i=$((i + 1))
+    done
+    echo "$pid" > "$STATE.screen"
+    echo "Mac screen is ${w}x${h} (16:9) while streaming."
+}
+
+screen_off() {
+    pid=$(cat "$STATE.screen" 2>/dev/null) || return 0
+    rm -f "$STATE.screen"
+    kill "$pid" 2>/dev/null
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    echo "Mac screen back to normal."
+}
+
+# Fetch b20e-screen's source from the B20E and compile it, when it changed or is missing.
+build_screen() {
+    command -v clang >/dev/null || {
+        echo "No clang: run 'xcode-select --install', then 'b20e-stream update' again for the 16:9 screen." >&2
+        return 0
+    }
+    dir=$(dirname "$SCREEN"); mkdir -p "$dir" || return 1
+    src=$(mktemp "$dir/src.XXXXXX") || return 1
+    if ! remote "cat $SCREEN_SOURCE" > "$src" || ! grep -q '^// b20e-screen - ' "$src"; then
+        rm -f "$src"; echo "Could not fetch $SCREEN_SOURCE from $B20E" >&2; return 1
+    fi
+    if [ -x "$SCREEN" ] && cmp -s "$src" "$SCREEN.m"; then rm -f "$src"; echo "16:9 screen helper up to date."; return 0; fi
+    mv "$src" "$SCREEN.m.new"
+    if clang -x objective-c -fobjc-arc -O2 -framework Foundation -framework CoreGraphics \
+            "$SCREEN.m.new" -o "$SCREEN.new" 2> "$STATE.build.log"; then
+        mv "$SCREEN.new" "$SCREEN" && mv "$SCREEN.m.new" "$SCREEN.m"
+        echo "Built the 16:9 screen helper."
+    else
+        rm -f "$SCREEN.m.new" "$SCREEN.new"
+        echo "Could not build the 16:9 screen helper:" >&2; tail -5 "$STATE.build.log" >&2
+        return 1
+    fi
+}
+
 api() { path=$1; shift; curl -sk -m 5 -u "$CREDS" "$@" "$WEB/api/$path"; }
 api_ok() { [ "$(curl -sk -m 5 -o /dev/null -w '%{http_code}' -u "$CREDS" "$WEB/api/clients/list")" = 200 ]; }
 
@@ -213,7 +275,8 @@ pair() {
 start() {
     ip=$(lan_ip)
     [ -n "$ip" ] || { echo "This Mac has no network address." >&2; return 1; }
-    sunshine_start || return 1
+    screen_on
+    sunshine_start || { screen_off; return 1; }
     audio_to_stream
     awdl_pause
     remote "$STREAM start $ip"
@@ -225,6 +288,7 @@ start() {
     if [ "$rc" != 0 ]; then
         audio_back
         awdl_back
+        screen_off
         [ "$rc" = 255 ] && echo "Could not reach $B20E over SSH." >&2
         return "$rc"
     fi
@@ -267,6 +331,7 @@ stop() {
     remote "$STREAM stop"
     audio_back
     awdl_back
+    screen_off
     sunshine_stop
 }
 
@@ -293,10 +358,11 @@ update() {
     if [ "$(head -1 "$new")" != "#!/bin/sh" ] || ! grep -q '^# b20e-stream - ' "$new" || ! sh -n "$new" 2>/dev/null; then
         echo "The copy on $B20E does not look like b20e-stream; nothing changed." >&2; return 1
     fi
-    if cmp -s "$self" "$new"; then echo "Already up to date."; return 0; fi
+    if cmp -s "$self" "$new"; then echo "Already up to date."; rm -f "$new"; trap - EXIT; build_screen; return; fi
     chmod 755 "$new" && mv "$new" "$self" || return 1
     trap - EXIT
     echo "Updated $self."
+    exec "$self" update   # the new copy builds the 16:9 screen helper
 }
 
 case "${1:-}" in

@@ -46,7 +46,10 @@ The "lost on network" share with H.264 was mostly not the network: the Mac's enc
 reference-frame limit every 246 frames and the decoder dropped frames until a keyframe. Hardware decoding needed the
 `i965` override (1.3 to 2.3 ms a frame). Pairing through Sunshine's API worked on the Mac; the session mode
 (`b20e-stream` alone), its Control-C and window-close handling, and the AWDL root helper have only been tested with
-stand-ins. Sound was not working yet at the time of writing (BlackHole not loaded on the Mac). Details:
+stand-ins. Sound was not working yet at the time of writing (BlackHole not loaded on the Mac).
+The 16:9 screen (`b20e-screen`) was built and run by hand on the Mac (macOS on an M1 MacBook Air): the TV was filled
+edge to edge and the built-in display came back on Control-C. Starting it from `b20e-stream` and building it from
+`update` have only been tested with stand-ins. Details:
 [fixes/mac-stream](../fixes/mac-stream/README.md).
 
 ## How the display fault was found

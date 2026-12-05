@@ -949,8 +949,21 @@ class MacStream(unittest.TestCase):
                   'shift; set -- $*; echo "$2" >> "$FAKE/pc.log"\ncase "$2" in\n'
                   '  start) rm -f "$FAKE/ended"; echo "Streaming $3 to the TV." ;;\n'
                   '  stop) touch "$FAKE/ended" ;;\n'
-                  '  wait) until [ -f "$FAKE/ended" ]; do sleep 1; done ;;\nesac\n')
+                  '  wait) until [ -f "$FAKE/ended" ]; do sleep 1; done ;;\n'
+                  '  mode) echo "1280x720 60" ;;\n'
+                  '  *b20e-screen.m) cat "$FAKE/screen.m" ;;\n'
+                  '  *b20e-stream) cat "$FAKE/b20e-stream" ;;\nesac\n')
         return {"PATH": d + "/bin:/usr/bin:/bin", "FAKE": d, "TMPDIR": d}
+
+    def fake_screen(self):
+        """An installed b20e-screen stand-in that records its size while it runs."""
+        path = self.d + "/.local/share/b20e-stream/b20e-screen"
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write('#!/bin/sh\necho "$1x$2" > "$FAKE/screen"\ntrap \'rm -f "$FAKE/screen"; exit 0\' TERM INT\n'
+                    'echo "b20e-screen: built-in display mirrors a $1x$2 virtual screen"\n'
+                    'while :; do sleep 0.1; done\n')
+        os.chmod(path, 0o755)
 
     def read(self, name):
         with open(os.path.join(self.d, name)) as f:
@@ -958,6 +971,7 @@ class MacStream(unittest.TestCase):
 
     def test_session_undoes_everything_when_the_tv_ends_it(self):
         env = self.mac_fakes()
+        self.fake_screen()
         p = subprocess.Popen(["sh", self.MAC], env=dict(env, HOME=self.d), text=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(100):                              # until the stream runs
@@ -966,13 +980,16 @@ class MacStream(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(self.read("audio"), "BlackHole 2ch")
         self.assertEqual(self.read("awdl"), "DOWN")
+        self.assertEqual(self.read("screen"), "1280x720")       # the TV's mode, from mac-stream mode
         open(self.d + "/ended", "w").close()              # Moonlight quits on the TV
         out = p.communicate(timeout=30)[0]
         self.assertEqual(p.returncode, 0, out)
         self.assertEqual(self.read("audio"), "MacBook Speakers")
         self.assertEqual(self.read("awdl"), "UP")
         self.assertFalse(os.path.exists(self.d + "/sun.up"), out)   # Sunshine quit: this script started it
-        self.assertEqual(self.read("pc.log").split(), ["start", "wait", "stop"])
+        self.assertFalse(os.path.exists(self.d + "/screen"), out)   # virtual screen gone
+        self.assertIn("Mac screen back to normal", out)
+        self.assertEqual(self.read("pc.log").split(), ["mode", "start", "wait", "stop"])
 
     def test_start_and_stop_leave_a_running_sunshine_alone(self):
         env = self.mac_fakes(awdl_rule=False)
@@ -983,6 +1000,23 @@ class MacStream(unittest.TestCase):
         self.assertNotIn("Quit Sunshine", r.stdout)
         self.assertTrue(os.path.exists(self.d + "/sun.up"))
         self.assertEqual(self.read("audio"), "MacBook Speakers")
+        self.assertIn("No 16:9 screen helper yet", r.stdout)      # not built: bars, but it streams
+
+    def test_update_builds_the_screen_helper_once(self):
+        env = self.mac_fakes()
+        with open(os.path.join(TOP, "fixes/mac-stream/b20e-screen.m")) as src, open(self.d + "/screen.m", "w") as f:
+            f.write(src.read())
+        self.stub("clang", 'while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                  'echo "#!/bin/sh" > "$out"; chmod +x "$out"; echo x >> "$FAKE/clang.runs"\n')
+        script = self.d + "/b20e-stream"
+        with open(self.MAC) as src, open(script, "w") as f:
+            f.write(src.read())
+        os.chmod(script, 0o755)
+        r = self.sh("sh '%s' update; sh '%s' update" % (script, script), env=env)
+        self.assertIn("Built the 16:9 screen helper.", r.stdout)
+        self.assertIn("16:9 screen helper up to date.", r.stdout)
+        self.assertEqual(self.read("clang.runs"), "x")            # compiled once, not twice
+        self.assertTrue(os.access(self.d + "/.local/share/b20e-stream/b20e-screen", os.X_OK))
 
 
 if __name__ == "__main__":
