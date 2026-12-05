@@ -941,7 +941,8 @@ class MacStream(unittest.TestCase):
         self.stub("nc", '[ -f "$FAKE/sun.up" ]\n')
         self.stub("sunshine", 'case "$1" in --creds) exit 0 ;; esac\ntouch "$FAKE/sun.up"\n'
                   'trap \'rm -f "$FAKE/sun.up"; exit 0\' TERM\nwhile :; do sleep 1; done\n')
-        self.stub("SwitchAudioSource", 'case "$1" in -c) cat "$FAKE/audio" ;; -s) echo "$2" > "$FAKE/audio" ;; esac\n')
+        self.stub("SwitchAudioSource", 'case "$1" in -c) cat "$FAKE/audio" ;; -s) echo "$2" > "$FAKE/audio" ;; '
+                  '-a) printf "BlackHole 2ch\\nMacBook Speakers\\nMMAudio Device\\n" ;; esac\n')
         self.stub("ifconfig", 'case "$2" in down|up) echo "$2" | tr a-z A-Z > "$FAKE/awdl" ;; '
                   '*) grep -q UP "$FAKE/awdl" && echo "awdl0: flags=8943<UP,BROADCAST>" || echo "awdl0: flags=8902<BROADCAST>" ;; esac\n')
         self.stub("sudo", '[ "$1" = -n ] && shift && { [ -f "$FAKE/nopasswd" ] || exit 1; }\nshift; exec ifconfig "$@"\n')
@@ -1001,6 +1002,39 @@ class MacStream(unittest.TestCase):
         self.assertTrue(os.path.exists(self.d + "/sun.up"))
         self.assertEqual(self.read("audio"), "MacBook Speakers")
         self.assertIn("No 16:9 screen helper yet", r.stdout)      # not built: bars, but it streams
+
+    def test_stop_repairs_a_crashed_session(self):
+        env = self.mac_fakes()                            # no records: TMPDIR emptied by a restart
+        with open(self.d + "/audio", "w") as f:
+            f.write("BlackHole 2ch\n")
+        with open(self.d + "/awdl", "w") as f:
+            f.write("DOWN\n")
+        self.fake_screen()
+        screen = subprocess.Popen([self.d + "/.local/share/b20e-stream/b20e-screen", "1280", "720"],
+                                  env=dict(env, HOME=self.d), stdout=subprocess.DEVNULL)
+        other = subprocess.Popen(["sleep", "60"])         # a stale pid record now pointing elsewhere
+        with open(self.d + "/b20e-stream.%d.sunshine" % os.getuid(), "w") as f:
+            f.write("%d\n" % other.pid)
+        try:
+            for _ in range(50):
+                if os.path.exists(self.d + "/screen"):
+                    break
+                time.sleep(0.1)
+            r = self.sh("sh '%s' status </dev/null" % self.MAC, env=env)
+            self.assertIn("did not end properly", r.stdout)
+            r = self.sh("sh '%s' stop </dev/null" % self.MAC, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertEqual(self.read("audio"), "MacBook Speakers")
+            self.assertEqual(self.read("awdl"), "UP")
+            self.assertEqual(screen.wait(timeout=10), 0)  # the leftover 16:9 screen was ended
+            self.assertIsNone(other.poll())               # the unrelated process was left alone
+            self.assertNotIn("Quit Sunshine", r.stdout)
+            r = self.sh("sh '%s' status </dev/null" % self.MAC, env=env)
+            self.assertNotIn("did not end properly", r.stdout)
+        finally:
+            other.kill(); other.wait()
+            if screen.poll() is None:
+                screen.kill()
 
     def test_update_builds_the_screen_helper_once(self):
         env = self.mac_fakes()

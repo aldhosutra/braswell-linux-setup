@@ -85,8 +85,8 @@ connections for Sunshine if the firewall is on.
 |---|---|
 | `b20e-stream` | stream, and stay open as the session: Control-C, closing the window, or the stream ending on the TV all stop everything |
 | `b20e-stream start` | the same start, then return (for scripts) |
-| `b20e-stream stop` | end the stream and undo what start changed: screen, sound, AWDL, and Sunshine if it started it |
-| `b20e-stream status` | Sunshine here, the stream there |
+| `b20e-stream stop` | end the stream and undo what start changed: screen, sound, AWDL, and Sunshine if it started it; also the fix after a crash (below) |
+| `b20e-stream status` | Sunshine, the 16:9 screen, sound output and AWDL here, the stream there; says when something is left over |
 | `b20e-stream pair` | pair again (start does it when needed) |
 | `b20e-stream update` | replace the Mac's copy with the one in `~/.local/share/mac-stream/` on this PC (checks it first), and rebuild `b20e-screen` when its source changed |
 | `b20e-stream help` | the list of commands |
@@ -94,6 +94,24 @@ connections for Sunshine if the firewall is on.
 
 Settings on this PC, from the environment of the SSH session (rarely needed): `MAC_STREAM_CODEC` (`HEVC`, or
 `H.264`), `MAC_STREAM_BITRATE` in Kbps (default 10000 up to 720p, else 15000).
+
+## If a stream did not end properly
+
+A normal end (Control-C, closing the window, the TV ending it, `stop`) undoes everything. After a crash, `kill -9`,
+a force-quit Terminal or a restart in the middle, run **`b20e-stream stop`**; `b20e-stream status` says when
+something is left over. Besides undoing what it recorded, `stop` repairs what it finds:
+
+| Left behind | What `stop` does |
+|---|---|
+| The Mac's sound still on BlackHole (no sound) | back to the output used before; with no record of it (after a restart), to the built-in speakers |
+| AirDrop/Handoff (AWDL) off | turns it on (asks for the password unless the sudoers line is set) |
+| The 16:9 screen still on | ends every `b20e-screen` process; the built-in display returns by itself |
+| Sunshine started by `b20e-stream` | quits it, but only if the saved process is still Sunshine (process IDs are reused after a restart) |
+| The stream still on the TV | `mac-stream stop` over SSH; if this PC cannot be reached, run `mac-stream stop` on it |
+
+The 16:9 screen and AWDL in a session also undo themselves when the session dies: the virtual screen exists only
+while `b20e-screen` runs, and AWDL's root helper turns it back on when the session's process is gone. The records
+of the previous sound output and of AWDL are kept in `~/.local/state/b20e-stream/` so they survive a restart.
 
 ## Why these settings
 
@@ -147,8 +165,8 @@ does not mean pairing again.
 
 ## Removing it
 
-On the Mac: `b20e-stream stop`; delete `~/bin/b20e-stream`, `~/.config/b20e-stream` and
-`~/.local/share/b20e-stream`; remove `/etc/sudoers.d/b20e-stream` if you made it; optionally
+On the Mac: `b20e-stream stop`; delete `~/bin/b20e-stream`, `~/.config/b20e-stream`,
+`~/.local/share/b20e-stream` and `~/.local/state/b20e-stream`; remove `/etc/sudoers.d/b20e-stream` if you made it; optionally
 `brew uninstall sunshine switchaudio-osx` and `brew uninstall --cask blackhole-2ch`. To unpair, remove the client in
 Sunshine's web page (Clients). Here: `rm ~/.local/bin/mac-stream`, `rm -r ~/.local/share/mac-stream`,
 `flatpak override --user --reset com.moonlight_stream.Moonlight`, `flatpak uninstall --user com.moonlight_stream.Moonlight`.

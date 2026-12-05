@@ -10,7 +10,9 @@
 #                        (AWDL, whose channel hopping makes the stream stutter), and open
 #                        the stream on the TV; pairs with the B20E the first time by itself
 #   b20e-stream stop     end the stream, then undo what start changed: screen, sound, AWDL,
-#                        and Sunshine (quit only if b20e-stream started it)
+#                        and Sunshine (quit only if b20e-stream started it). Also the fix
+#                        after a crash or restart: puts sound, AWDL and the screen back
+#                        even without a record of the stream
 #                        (start and stop are for scripts; the bare command is the usual way)
 #   b20e-stream status   show Sunshine here and the stream on the B20E
 #   b20e-stream pair     pair again (normally start does this when needed)
@@ -42,13 +44,19 @@ SCREEN="$HOME/.local/share/b20e-stream/b20e-screen"
 CREDS_FILE="$HOME/.config/b20e-stream"
 SUN_CONF="$HOME/.config/sunshine/sunshine.conf"
 SUN_STATE="$HOME/.config/sunshine/sunshine_state.json"
-STATE="${TMPDIR:-/tmp}/b20e-stream.$(id -u)"     # .sunshine (pid we started), .audio, .awdl, .screen, .log
+STATE="${TMPDIR:-/tmp}/b20e-stream.$(id -u)"     # .sunshine and .screen (pids we started), .log
+# What must be undone even after a restart (macOS empties $TMPDIR then): .audio, .awdl
+KEEP="$HOME/.local/state/b20e-stream/state"
 B20E="${B20E:-$(cat ~/.config/b20e-link 2>/dev/null)}"
 if [ -z "$B20E" ]; then
     echo "Set the B20E's SSH address once, for example:" >&2
     echo "  echo you@your-b20e > ~/.config/b20e-link" >&2
     exit 1
 fi
+
+# Only signal a saved pid if it still is that program (pids are reused after a restart).
+is_ours() { [ -n "$1" ] && ps -p "$1" -o comm= 2>/dev/null | grep -q "$2"; }
+keep() { mkdir -p "$(dirname "$KEEP")" && printf '%s\n' "${2:-}" > "$KEEP.$1"; }
 
 remote() { ssh -o ConnectTimeout=8 "$B20E" "$@"; }
 sunshine_up() { nc -z -G 2 127.0.0.1 "$PORT" >/dev/null 2>&1; }
@@ -105,6 +113,7 @@ sunshine_start() {
 sunshine_stop() {
     pid=$(cat "$STATE.sunshine" 2>/dev/null) || return 0
     rm -f "$STATE.sunshine"
+    is_ours "$pid" sunshine || return 0
     kill "$pid" 2>/dev/null || return 0
     i=0   # wait until it is gone, so an immediate start does not mistake it for running
     while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
@@ -119,15 +128,25 @@ audio_to_stream() {
     cur=$(SwitchAudioSource -c -t output 2>/dev/null)
     [ "$cur" = "$SINK" ] && return 0
     SwitchAudioSource -s "$SINK" -t output >/dev/null 2>&1 || { echo "Could not switch sound to $SINK." >&2; return 0; }
-    printf '%s\n' "$cur" > "$STATE.audio"
+    keep audio "$cur"
     echo "Mac sound now goes to the TV (was \"$cur\")."
 }
 
+# With "repair" (from stop), also moves the sound off BlackHole when there is no record of
+# where it was, e.g. after a restart: to the built-in speakers, else the first other output.
 audio_back() {
-    prev=$(cat "$STATE.audio" 2>/dev/null) || return 0
-    rm -f "$STATE.audio"
-    command -v SwitchAudioSource >/dev/null &&
-        SwitchAudioSource -s "$prev" -t output >/dev/null 2>&1 && echo "Mac sound back on \"$prev\"."
+    command -v SwitchAudioSource >/dev/null || { rm -f "$KEEP.audio"; return 0; }
+    prev=$(cat "$KEEP.audio" 2>/dev/null)
+    rm -f "$KEEP.audio"
+    if [ -z "$prev" ]; then
+        [ "${1:-}" = repair ] && [ "$(SwitchAudioSource -c -t output 2>/dev/null)" = "$SINK" ] || return 0
+        outs=$(SwitchAudioSource -a -t output 2>/dev/null | grep -v "^$SINK\$")
+        prev=$(printf '%s\n' "$outs" | grep -i speakers | head -1)
+        [ -n "$prev" ] || prev=$(printf '%s\n' "$outs" | head -1)
+        [ -n "$prev" ] || return 0
+        echo "Mac sound was still on $SINK."
+    fi
+    SwitchAudioSource -s "$prev" -t output >/dev/null 2>&1 && echo "Mac sound back on \"$prev\"."
 }
 
 # AWDL (AirDrop, Handoff, Universal Control) makes the Wi-Fi hop channels about once a
@@ -157,14 +176,24 @@ awdl_pause() {
         echo "AWDL left on (no password prompt without a terminal); the stream may stutter." >&2
         return 0
     fi
-    touch "$STATE.awdl"
+    keep awdl on
     echo "Paused AirDrop/Handoff while streaming."
 }
+# With "repair" (from stop), also turns AWDL on when it is off without a record, e.g. after a
+# crash; unless a session's root helper is still holding it off.
 awdl_back() {
-    [ -f "$STATE.awdl" ] || return 0
-    rm -f "$STATE.awdl"
-    { sudo -n /sbin/ifconfig awdl0 up 2>/dev/null || sudo /sbin/ifconfig awdl0 up; } &&
-        echo "AirDrop/Handoff back on."
+    if [ -f "$KEEP.awdl" ]; then
+        rm -f "$KEEP.awdl"
+    elif [ "${1:-}" = repair ] && ! awdl_up && ! pgrep -f 'awdl-pause' >/dev/null 2>&1; then
+        echo "AirDrop/Handoff (AWDL) is off; turning it back on."
+    else
+        return 0
+    fi
+    if sudo -n /sbin/ifconfig awdl0 up 2>/dev/null; then :
+    elif [ -t 0 ]; then sudo /sbin/ifconfig awdl0 up || return 0
+    else echo "Could not turn AirDrop/Handoff back on without a terminal: run 'b20e-stream stop' in Terminal." >&2; return 0
+    fi
+    echo "AirDrop/Handoff back on."
 }
 
 # A MacBook screen is 16:10, a TV 16:9: without this the TV shows black bars left and right.
@@ -172,7 +201,7 @@ awdl_back() {
 # when b20e-screen ends, the virtual screen goes and the built-in display is as before.
 screen_on() {
     [ -x "$SCREEN" ] || { echo "No 16:9 screen helper yet ('b20e-stream update' builds it): the TV shows black bars."; return 0; }
-    pid=$(cat "$STATE.screen" 2>/dev/null) && kill -0 "$pid" 2>/dev/null && return 0
+    pid=$(cat "$STATE.screen" 2>/dev/null) && is_ours "$pid" b20e-screen && return 0
     mode=$(remote "$STREAM mode" 2>/dev/null)
     w=${mode%%x*}; h=${mode#*x}; h=${h%% *}
     case "$w$h" in ''|*[!0-9]*) w=1280; h=720 ;; esac
@@ -192,12 +221,20 @@ screen_on() {
     echo "Mac screen is ${w}x${h} (16:9) while streaming."
 }
 
+# Ends the 16:9 screen this script started, and any other b20e-screen left running.
 screen_off() {
-    pid=$(cat "$STATE.screen" 2>/dev/null) || return 0
+    pids=$(cat "$STATE.screen" 2>/dev/null)
     rm -f "$STATE.screen"
-    kill "$pid" 2>/dev/null
+    is_ours "$pids" b20e-screen || pids=
+    pids="$pids $(pgrep -u "$(id -u)" -x b20e-screen 2>/dev/null)"
+    [ -n "$(echo $pids)" ] || return 0
+    kill $pids 2>/dev/null
     i=0
-    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    while [ "$i" -lt 50 ]; do
+        alive=; for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
+        [ -n "$alive" ] || break
+        sleep 0.1; i=$((i + 1))
+    done
     echo "Mac screen back to normal."
 }
 
@@ -327,10 +364,13 @@ end_session() {
     exit 0
 }
 
+# Also the recovery command: besides undoing what start recorded, it repairs what a crash,
+# kill -9 or restart can leave behind (sound on BlackHole, AWDL off, a 16:9 screen).
 stop() {
-    remote "$STREAM stop"
-    audio_back
-    awdl_back
+    remote "$STREAM stop" ||
+        echo "Could not reach $B20E; if the TV still shows the stream, run 'mac-stream stop' on it." >&2
+    audio_back repair
+    awdl_back repair
     screen_off
     sunshine_stop
 }
@@ -342,7 +382,15 @@ status() {
     else
         echo "Sunshine: not running."
     fi
+    pgrep -u "$(id -u)" -x b20e-screen >/dev/null 2>&1 && echo "Mac screen: 16:9 for the TV."
+    command -v SwitchAudioSource >/dev/null &&
+        echo "Mac sound: $(SwitchAudioSource -c -t output 2>/dev/null)"
+    awdl_up || echo "AirDrop/Handoff (AWDL): off"
     printf 'B20E: '; remote "$STREAM status"
+    [ -n "$(pgrep -f 'b20e-stream$' 2>/dev/null | grep -v "^$$\$")" ] ||
+        if [ -f "$KEEP.audio" ] || [ -f "$KEEP.awdl" ] || pgrep -u "$(id -u)" -x b20e-screen >/dev/null 2>&1; then
+            echo "Left over from a stream that did not end properly: run 'b20e-stream stop'."
+        fi
 }
 
 update() {
