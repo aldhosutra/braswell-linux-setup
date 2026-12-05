@@ -18,6 +18,7 @@ apply, refuses when unsure, and can be undone.
 | [waydroid-x11](fixes/waydroid-x11/README.md) | Want Android games on an X11 desktop | manual: your choice, has security trade-offs |
 | steam-sd-mount | Steam SD card not mounted at boot | exactly one ext4 partition labelled `SteamSD` |
 | [deskflow-link](fixes/deskflow-link/README.md) | Want a Mac's keyboard and mouse on this PC | manual: optional |
+| [mac-stream](fixes/mac-stream/README.md) | Want a Mac's screen and sound on this PC's TV, smoothly | manual: optional, needs the Mac's side |
 | [vnc-tailscale](fixes/vnc-tailscale/README.md) | Want to see this desktop from another computer | manual: optional, needs Tailscale |
 | [pegasus-games](fixes/pegasus-games/README.md) | Want retro games and Steam in one launcher, with box art | manual: optional, per user |
 
@@ -32,7 +33,7 @@ sudo ./setup undo clock-utc           # reverts only what this tool recorded
 ```
 
 The HDMI fix is `manual` on purpose: it needs reboots and someone watching the screen. The gamepad is `manual`
-because it cannot be told from a real Xbox pad, and Waydroid, Deskflow, VNC and the game launcher because they are optional. The check cannot see a Windows
+because it cannot be told from a real Xbox pad, and Waydroid, Deskflow, Mac streaming, VNC and the game launcher because they are optional. The check cannot see a Windows
 disk that is unplugged, or a drive you attach later.
 
 ## Scope and status

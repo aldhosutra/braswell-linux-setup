@@ -1,0 +1,123 @@
+#!/bin/bash
+# mac-stream - show the Mac's screen on this PC's display (the TV) with Moonlight.
+# The Mac runs Sunshine and drives this over SSH with its b20e-stream script.
+#   mac-stream start HOST      stream HOST's desktop full screen on the TV
+#   mac-stream stop            end the stream
+#   mac-stream pair HOST PIN   pair Moonlight with HOST's Sunshine using PIN
+#                              (the Mac enters the same PIN into Sunshine)
+#   mac-stream status          show whether a stream is running, and its recent log
+#   mac-stream wait            return when the stream ends (the Mac's b20e-stream
+#                              session holds this open over SSH)
+# start exits with code 3 when HOST is not paired yet.
+# HOST is the Mac's LAN IP or name. The stream matches the TV's current resolution and
+# refresh rate (scaling a bigger stream down costs this GPU frames), HEVC, hardware decoding.
+set -u
+UNIT=mac-stream
+APP=com.moonlight_stream.Moonlight
+PORT=47989                   # Sunshine's HTTP port
+XDISPLAY=:0                  # always the TV, even if SSH forwarded X
+XAUTH="$HOME/.Xauthority"
+# HEVC: the Mac's H.264 encoder (VideoToolbox) breaks its own reference-frame limit about
+# every 4 s; this decoder then drops frames until a keyframe comes, a visible freeze.
+CODEC="${MAC_STREAM_CODEC:-HEVC}"   # HEVC or H.264
+BITRATE="${MAC_STREAM_BITRATE:-}"   # Kbps; default by size: 10000 up to 720p, else 15000
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+die() { echo "mac-stream: $*" >&2; exit 1; }
+usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+active() { systemctl --user is-active --quiet "$UNIT"; }
+have_desktop() { [ -S "/tmp/.X11-unix/X${XDISPLAY#:}" ]; }
+reachable() { timeout 3 bash -c "</dev/tcp/$1/$PORT" 2>/dev/null; }
+CONF="$HOME/.var/app/$APP/config/Moonlight Game Streaming Project/Moonlight.conf"
+# Has Moonlight saved a server certificate for this Sunshine? (= paired). Matched by
+# Sunshine's unique ID, so a new IP address for the Mac does not mean pairing again.
+server_id() {
+    curl -s -m 3 "http://$1:$PORT/serverinfo" | sed -n 's:.*<uniqueid>\([^<]*\)</uniqueid>.*:\1:p' | head -1
+}
+paired() {
+    local id; id=$(server_id "$1")
+    [ -n "$id" ] || return 1
+    awk -F= -v id="$id" '
+        /^\[/ { sec = $0; next }
+        sec == "[hosts]" && match($1, /^[0-9]+\\/) {
+            n = substr($1, 1, RLENGTH - 1); k = substr($1, RLENGTH + 1)
+            if (k == "uuid" && $2 == id) mine[n] = 1
+            if (k == "srvcert" && length($2) > 20) cert[n] = 1
+        }
+        END { for (n in mine) if (n in cert) exit 0; exit 1 }' "$CONF" 2>/dev/null
+}
+
+# The TV's current mode, e.g. "1280x720 60".
+tv_mode() {
+    DISPLAY="$XDISPLAY" XAUTHORITY="$XAUTH" xrandr --current 2>/dev/null | awk '
+        / connected/ && match($0, /[0-9]+x[0-9]+\+/) { res = substr($0, RSTART, RLENGTH - 1); next }
+        res && /\*/ { for (i = 2; i <= NF; i++) if ($i ~ /\*/) { r = $i; gsub(/[*+]/, "", r); printf "%s %d\n", res, r + 0.5; exit } }'
+}
+
+start() {
+    local host="${1:-}"
+    [ -n "$host" ] || die "usage: mac-stream start HOST"
+    have_desktop || die "no desktop on $XDISPLAY (not logged in yet?)"
+    if active; then echo "Already streaming."; return 0; fi
+    reachable "$host" || die "Sunshine is not answering on $host:$PORT"
+    paired "$host" || { echo "mac-stream: not paired with $host yet" >&2; exit 3; }
+    local res fps
+    read -r res fps <<<"$(tv_mode)"
+    [ -n "$res" ] && [ -n "$fps" ] || { res=1920x1080; fps=60; }
+    [ -n "$BITRATE" ] || { [ "${res#*x}" -le 720 ] && BITRATE=10000 || BITRATE=15000; }
+    systemctl --user reset-failed "$UNIT" 2>/dev/null
+    systemd-run --user --quiet --collect --unit="$UNIT" \
+        -E DISPLAY="$XDISPLAY" -E XAUTHORITY="$XAUTH" \
+        flatpak run "$APP" stream "$host" Desktop \
+            --resolution "$res" --fps "$fps" --bitrate "$BITRATE" \
+            --video-codec "$CODEC" --video-decoder hardware \
+            --frame-pacing --vsync --display-mode fullscreen \
+            --audio-config stereo --keep-awake --no-quit-after \
+        || die "could not start Moonlight"
+    sleep 4
+    active || { journalctl --user -u "$UNIT" -n 15 --no-pager -o cat >&2; die "Moonlight exited right away"; }
+    echo "Streaming $host to the TV ($res at $fps Hz, $CODEC, $((BITRATE / 1000)) Mbps)."
+}
+
+stop() {
+    if active; then systemctl --user stop "$UNIT"; echo "Stream ended."; else echo "Not streaming."; fi
+}
+
+pair() {
+    local host="${1:-}" pin="${2:-}"
+    [ -n "$host" ] && [[ "$pin" =~ ^[0-9]{4}$ ]] || die "usage: mac-stream pair HOST PIN (4 digits)"
+    have_desktop || die "no desktop on $XDISPLAY (not logged in yet?)"
+    reachable "$host" || die "Sunshine is not answering on $host:$PORT"
+    if paired "$host"; then echo "Already paired with $host."; return 0; fi
+    # Moonlight's pair action shows a small window on the TV while it waits for Sunshine.
+    DISPLAY="$XDISPLAY" XAUTHORITY="$XAUTH" flatpak run "$APP" pair "$host" --pin "$pin" >/dev/null 2>&1 &
+    local pid=$! i
+    for ((i = 0; i < 90; i++)); do
+        sleep 1
+        paired "$host" && break
+        kill -0 "$pid" 2>/dev/null || break
+    done
+    sleep 1; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    paired "$host" || die "pairing did not finish"
+    echo "Paired with $host."
+}
+
+wait_end() {
+    while active; do sleep 2; done   # local check only; nothing goes over the network
+    echo "Stream ended on the TV."
+}
+
+status() {
+    if active; then echo "Streaming."; else echo "Not streaming."; fi
+    journalctl --user -u "$UNIT" -n 8 --no-pager -o cat 2>/dev/null | grep -viE "SDL Info|^libva" | tail -5
+}
+
+case "${1:-}" in
+    start)  start "${2:-}" ;;
+    stop)   stop ;;
+    pair)   pair "${2:-}" "${3:-}" ;;
+    status) status ;;
+    wait)   wait_end ;;
+    help|-h|--help) usage ;;
+    *) echo "Unknown command: ${1:-}" >&2; usage >&2; exit 2 ;;
+esac

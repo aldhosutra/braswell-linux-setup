@@ -1,4 +1,4 @@
-import importlib.util, os, sys, tempfile, unittest
+import importlib.util, os, subprocess, sys, tempfile, time, unittest
 
 sys.dont_write_bytecode = True
 TOP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -25,6 +25,7 @@ hdmi = load("fixes/hdmi-ghost-edp/fix.py", "fhdmi")
 desk = load("fixes/deskflow-link/fix.py", "fdesk")
 vnc = load("fixes/vnc-tailscale/fix.py", "fvnc")
 peg = load("fixes/pegasus-games/fix.py", "fpeg")
+mac = load("fixes/mac-stream/fix.py", "fmac")
 
 
 class Base(unittest.TestCase):
@@ -859,6 +860,129 @@ esac
         self.assertNotIn("Force-disconnecting", out)
         self.assertIn("did not come back", out)
         self.assertEqual(code, 1)
+
+
+class MacStream(unittest.TestCase):
+    """mac-stream (this PC) and b20e-stream (the Mac), with stand-ins for the Mac's tools."""
+    PC = os.path.join(TOP, "fixes/mac-stream/mac-stream")
+    MAC = os.path.join(TOP, "fixes/mac-stream/b20e-stream")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def sh(self, script, env=None, timeout=60):
+        e = dict(os.environ, HOME=self.d, **(env or {}))
+        return subprocess.run(["bash", "-c", script], env=e, text=True, timeout=timeout,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def stub(self, name, body):
+        os.makedirs(self.d + "/bin", exist_ok=True)
+        with open(self.d + "/bin/" + name, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(self.d + "/bin/" + name, 0o755)
+
+    def test_fix_is_manual(self):
+        self.assertEqual(mac.check()[0], "manual")
+        self.assertRaises(c.Refuse, mac.apply)
+
+    def test_help_and_unknown_commands(self):
+        r = self.sh("'%s' help" % self.PC)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("mac-stream start HOST", r.stdout)
+        r = self.sh("B20E= sh '%s' help" % self.MAC)                 # help works before any setup
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("b20e-stream stop", r.stdout)
+        self.assertNotIn("PORT=", r.stdout)
+        for tool, env in ((self.PC, ""), (self.MAC, "B20E=x sh ")):
+            r = self.sh("%s'%s' bogus" % (env, tool))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("Unknown command: bogus", r.stdout)
+
+    def test_mac_script_is_posix_sh(self):
+        for shell in ("sh", "bash --posix"):
+            self.assertEqual(self.sh("%s -n '%s'" % (shell, self.MAC)).returncode, 0, shell)
+
+    def test_paired_matches_sunshine_unique_id(self):
+        conf = self.d + "/Moonlight.conf"
+        with open(conf, "w") as f:
+            f.write('[General]\nfps=60\n\n[hosts]\n1\\uuid=ABCD-1234\n1\\localaddress=10.0.0.5\n'
+                    '1\\srvcert="@ByteArray(-----BEGIN CERTIFICATE-----\\nMIIC)"\n2\\uuid=NO-CERT\nsize=2\n')
+        def paired(server):
+            return self.sh("source <(sed -n '/^paired()/,/^}/p' '%s'); CONF='%s'; server_id() { echo %s; }; paired x"
+                           % (self.PC, conf, server)).returncode == 0
+        self.assertTrue(paired("ABCD-1234"))
+        self.assertFalse(paired("NO-CERT"))       # known but never paired
+        self.assertFalse(paired("OTHER"))
+        self.assertFalse(paired("''"))            # Sunshine not answering
+
+    def test_stream_follows_the_tv_mode(self):
+        self.stub("xrandr", "cat <<'X'\nScreen 0: minimum 8 x 8, current 1280 x 720\n"
+                  "HDMI-2 connected 1280x720+0+0 (normal) 708mm x 398mm\n"
+                  "   1280x720      60.00*   50.00    59.94\n   1920x1080     60.00 +  50.00\n"
+                  "DP-1 disconnected (normal)\nX\n")
+        r = self.sh("XDISPLAY=:0; XAUTH=x; source <(sed -n '/^tv_mode()/,/^}/p' '%s'); tv_mode" % self.PC,
+                    env={"PATH": self.d + "/bin:" + os.environ["PATH"]})
+        self.assertEqual(r.stdout.strip(), "1280x720 60")
+
+    def mac_fakes(self, awdl_rule=True):
+        """A Mac whose B20E is paired, with Sunshine, sound and AWDL stand-ins."""
+        d = self.d
+        os.makedirs(d + "/.config", exist_ok=True)
+        with open(d + "/.config/b20e-link", "w") as f:
+            f.write("me@pc\n")
+        with open(d + "/audio", "w") as f:
+            f.write("MacBook Speakers\n")
+        with open(d + "/awdl", "w") as f:
+            f.write("UP\n")
+        if awdl_rule:
+            open(d + "/nopasswd", "w").close()
+        self.stub("route", 'echo "  interface: en0"\n')
+        self.stub("ipconfig", "echo 10.0.0.5\n")
+        self.stub("nc", '[ -f "$FAKE/sun.up" ]\n')
+        self.stub("sunshine", 'case "$1" in --creds) exit 0 ;; esac\ntouch "$FAKE/sun.up"\n'
+                  'trap \'rm -f "$FAKE/sun.up"; exit 0\' TERM\nwhile :; do sleep 1; done\n')
+        self.stub("SwitchAudioSource", 'case "$1" in -c) cat "$FAKE/audio" ;; -s) echo "$2" > "$FAKE/audio" ;; esac\n')
+        self.stub("ifconfig", 'case "$2" in down|up) echo "$2" | tr a-z A-Z > "$FAKE/awdl" ;; '
+                  '*) grep -q UP "$FAKE/awdl" && echo "awdl0: flags=8943<UP,BROADCAST>" || echo "awdl0: flags=8902<BROADCAST>" ;; esac\n')
+        self.stub("sudo", '[ "$1" = -n ] && shift && { [ -f "$FAKE/nopasswd" ] || exit 1; }\nshift; exec ifconfig "$@"\n')
+        self.stub("ssh", 'while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done\n'
+                  'shift; set -- $*; echo "$2" >> "$FAKE/pc.log"\ncase "$2" in\n'
+                  '  start) rm -f "$FAKE/ended"; echo "Streaming $3 to the TV." ;;\n'
+                  '  stop) touch "$FAKE/ended" ;;\n'
+                  '  wait) until [ -f "$FAKE/ended" ]; do sleep 1; done ;;\nesac\n')
+        return {"PATH": d + "/bin:/usr/bin:/bin", "FAKE": d, "TMPDIR": d}
+
+    def read(self, name):
+        with open(os.path.join(self.d, name)) as f:
+            return f.read().strip()
+
+    def test_session_undoes_everything_when_the_tv_ends_it(self):
+        env = self.mac_fakes()
+        p = subprocess.Popen(["sh", self.MAC], env=dict(env, HOME=self.d), text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        for _ in range(100):                              # until the stream runs
+            if os.path.exists(self.d + "/pc.log") and "wait" in self.read("pc.log"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.read("audio"), "BlackHole 2ch")
+        self.assertEqual(self.read("awdl"), "DOWN")
+        open(self.d + "/ended", "w").close()              # Moonlight quits on the TV
+        out = p.communicate(timeout=30)[0]
+        self.assertEqual(p.returncode, 0, out)
+        self.assertEqual(self.read("audio"), "MacBook Speakers")
+        self.assertEqual(self.read("awdl"), "UP")
+        self.assertFalse(os.path.exists(self.d + "/sun.up"), out)   # Sunshine quit: this script started it
+        self.assertEqual(self.read("pc.log").split(), ["start", "wait", "stop"])
+
+    def test_start_and_stop_leave_a_running_sunshine_alone(self):
+        env = self.mac_fakes(awdl_rule=False)
+        open(self.d + "/sun.up", "w").close()             # Sunshine was already running
+        r = self.sh("sh '%s' start </dev/null && sh '%s' stop" % (self.MAC, self.MAC), env=env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("AWDL left on", r.stdout)           # no password prompt without a terminal
+        self.assertNotIn("Quit Sunshine", r.stdout)
+        self.assertTrue(os.path.exists(self.d + "/sun.up"))
+        self.assertEqual(self.read("audio"), "MacBook Speakers")
 
 
 if __name__ == "__main__":

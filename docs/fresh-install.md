@@ -30,7 +30,8 @@ installer format it.
 7. Steam: [steam.md](steam.md).
 8. Optional, Android games: [fixes/waydroid-x11](../fixes/waydroid-x11/README.md).
 9. Optional, remote access: [fixes/vnc-tailscale](../fixes/vnc-tailscale/README.md) first (it sets up Tailscale),
-   then a Mac's keyboard and mouse with [fixes/deskflow-link](../fixes/deskflow-link/README.md).
+   then a Mac's keyboard and mouse with [fixes/deskflow-link](../fixes/deskflow-link/README.md), and its screen on
+   the TV with [fixes/mac-stream](../fixes/mac-stream/README.md) (uses the same SSH setup).
 10. Optional, retro games and a launcher: [fixes/pegasus-games](../fixes/pegasus-games/README.md) (after step 7, so
     the SD card is mounted; the ROMs, BIOS files and artwork on it are found again).
 11. Run `./setup check` again, and test picture, sound, Wi-Fi, Bluetooth, gamepad and video.

@@ -29,6 +29,26 @@ Tailscale, VNC through `tailscale serve`, and the Deskflow watcher all came back
 once took about 5 minutes to connect although Wi-Fi was up; the cause was not found (Mac asleep, or `.local` not
 resolving), which led to the Tailscale lookup and the failure log. See [fixes/deskflow-link](../fixes/deskflow-link/README.md).
 
+## Mac streaming, 2026-12-05
+
+Sunshine (Homebrew, M1 MacBook Air) to Moonlight 6.2.0 (Flatpak) on 5 GHz Wi-Fi; both ends strong (-40 and
+-47 dBm, same channel), no Ethernet. Moonlight's own end-of-stream statistics:
+
+| Setting | Frames shown of 60 | Lost on network | Late (jitter) | Latency |
+|---|---|---|---|---|
+| 1080p, 20 Mbps, H.264 | 53.3 | 1.5% | 4.9% | 16 ± 18 ms |
+| 1080p, 15 Mbps | 53.5 | 1.4% | 4.6% | 9 ± 10 ms |
+| 1080p, 15 Mbps, AWDL paused | 58.5 | 1.2% | 1.2% | 3 ± 1 ms |
+| 720p (the TV's mode), 10 Mbps, AWDL paused | 59.0 | 1.4% | 0.1% | 4 ± 0 ms |
+| the same with HEVC | 58.2 (first minute) | no decode errors, no keyframe requests after startup | | 5 ± 0 ms |
+
+The "lost on network" share with H.264 was mostly not the network: the Mac's encoder broke the stream's
+reference-frame limit every 246 frames and the decoder dropped frames until a keyframe. Hardware decoding needed the
+`i965` override (1.3 to 2.3 ms a frame). Pairing through Sunshine's API worked on the Mac; the session mode
+(`b20e-stream` alone), its Control-C and window-close handling, and the AWDL root helper have only been tested with
+stand-ins. Sound was not working yet at the time of writing (BlackHole not loaded on the Mac). Details:
+[fixes/mac-stream](../fixes/mac-stream/README.md).
+
 ## How the display fault was found
 
 1. `nomodeset` explained the missing acceleration, modes and HDMI audio together.
