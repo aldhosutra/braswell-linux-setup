@@ -1053,5 +1053,73 @@ class MacStream(unittest.TestCase):
         self.assertTrue(os.access(self.d + "/.local/share/b20e-stream/b20e-screen", os.X_OK))
 
 
+class VncScreenSize(unittest.TestCase):
+    """vnc-screen-size with stand-ins for xrandr and xfconf-query."""
+    TOOL = os.path.join(TOP, "fixes/vnc-tailscale/vnc-screen-size")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.conf = self.d + "/.config/vnc-screen-size.conf"
+        self.stub("xfconf-query", "echo '/Default/HDMI-2/Resolution   1360x768'\n")
+
+    def stub(self, name, body):
+        os.makedirs(self.d + "/bin", exist_ok=True)
+        with open(self.d + "/bin/" + name, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(self.d + "/bin/" + name, 0o755)
+
+    def go(self, conf=None, tv="disconnected"):
+        """Run it; returns (exit code, output, size that was set or None)."""
+        if conf is not None:
+            os.makedirs(self.d + "/.config", exist_ok=True)
+            with open(self.conf, "w") as f:
+                f.write(conf)
+        log = self.d + "/fb"
+        if os.path.exists(log):
+            os.remove(log)
+        self.stub("xrandr", "[ \"$1\" = --fb ] && echo \"$2\" > '%s'\necho 'HDMI-2 %s'\n" % (log, tv))
+        r = subprocess.run([self.TOOL], env=dict(os.environ, HOME=self.d, PATH=self.d + "/bin:" + os.environ["PATH"]),
+                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        size = open(log).read().strip() if os.path.exists(log) else None
+        return r.returncode, r.stdout, size
+
+    def test_default_follows_the_tv_and_writes_the_config(self):
+        self.assertEqual(self.go()[::2], (0, "1360x768"))
+        self.assertIn("\nsize=tv\n", open(self.conf).read())
+        self.assertEqual(self.go()[2], "1360x768")             # reading the written file gives the same
+
+    def test_no_saved_resolution(self):
+        self.stub("xfconf-query", "exit 1\n")
+        self.assertEqual(self.go()[2], "1280x720")
+
+    def test_chosen_size_and_existing_config_is_kept(self):
+        for conf in ("size=1600x900\n", " size = 1600X900  # mine\n", "#size=off\nsize=tv\nsize=1600x900"):
+            self.assertEqual(self.go(conf)[::2], (0, "1600x900"), conf)
+            self.assertEqual(open(self.conf).read(), conf)
+
+    def test_off_changes_nothing(self):
+        self.assertEqual(self.go("size=off\n")[::2], (0, None))
+
+    def test_bad_values_count_as_tv(self):
+        for v in ("big", "1x1", "9999x9999", "1600x", "1600x900x2", "$(reboot)", "-1x900"):
+            code, out, size = self.go("size=%s\n" % v)
+            self.assertEqual((code, size), (0, "1360x768"), v)
+            self.assertIn("not valid", out)
+        self.assertEqual(self.go("")[2], "1360x768")
+
+    def test_connected_screen_is_left_alone(self):
+        self.assertEqual(self.go("size=1600x900\n", tv="connected 1280x720+0+0")[::2], (0, None))
+
+    def test_x_not_ready_fails_so_systemd_retries(self):
+        self.go()
+        self.stub("xrandr", "exit 1\n")
+        r = subprocess.run([self.TOOL], env=dict(os.environ, HOME=self.d, PATH=self.d + "/bin:" + os.environ["PATH"]))
+        self.assertEqual(r.returncode, 1)
+
+    def test_service_runs_it(self):
+        unit = open(os.path.join(TOP, "fixes/vnc-tailscale/x11vnc.service")).read()
+        self.assertIn("ExecStartPre=%h/.local/bin/vnc-screen-size\n", unit)
+
+
 if __name__ == "__main__":
     unittest.main()

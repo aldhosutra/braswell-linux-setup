@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run by x11vnc.service before x11vnc starts.
+# With the TV off at boot, X finds no screen and falls back to 1024x768, so VNC shows another size than the TV does.
+# In that case, set the size chosen in ~/.config/vnc-screen-size.conf.
+# With a screen connected this does nothing: the desktop sets the mode itself.
+CONF=$HOME/.config/vnc-screen-size.conf
+
+if [ ! -e "$CONF" ]; then
+    mkdir -p "$HOME/.config" && cat > "$CONF" <<'EOF'
+# Desktop size for VNC when the TV is off at startup.
+# With the TV on, VNC always shows the TV's own resolution.
+#
+#   size=tv         same as the TV (the resolution saved in Xfce's display settings)
+#   size=1600x900   any size from 640x480 to 3840x2160
+#   size=off        leave it alone: X falls back to 1024x768
+#
+# Apply a change:  systemctl --user restart x11vnc   (disconnects VNC for a moment)
+# Going back to "off" takes effect at the next reboot.
+size=tv
+EOF
+fi
+
+valid() {   # WIDTHxHEIGHT within limits
+    printf '%s\n' "$1" | grep -Eqx '[1-9][0-9]{2,3}x[1-9][0-9]{2,3}' &&
+        [ "${1%x*}" -ge 640 ] && [ "${1#*x}" -ge 480 ] && [ "${1%x*}" -le 3840 ] && [ "${1#*x}" -le 2160 ]
+}
+
+size=$(sed -n 's/#.*//; s/^[[:space:]]*size[[:space:]]*=//p' "$CONF" 2>/dev/null | tail -n 1 |
+    tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+if [ "$size" = off ]; then
+    echo "size=off, leaving the desktop size alone"
+    exit 0
+fi
+if [ "${size:-tv}" != tv ] && ! valid "$size"; then
+    echo "size=$size in $CONF is not valid, using tv"
+    size=tv
+fi
+
+state=$(xrandr --current) || exit 1   # X not ready: systemd retries
+if printf '%s\n' "$state" | grep -q ' connected'; then
+    echo "screen connected, nothing to do"
+    exit 0
+fi
+if [ "${size:-tv}" = tv ]; then
+    size=$(xfconf-query -c displays -lv 2>/dev/null |
+        awk '$1 ~ /^\/Default\/.*\/Resolution$/ {print $2; exit}')
+    valid "$size" || size=1280x720
+fi
+echo "no screen connected, setting desktop to $size"
+xrandr --fb "$size" || echo "could not set $size, keeping the current size"
+exit 0

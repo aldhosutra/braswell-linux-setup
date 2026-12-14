@@ -3,6 +3,7 @@ Description=Share the desktop over VNC (localhost only, reached through Tailscal
 StartLimitIntervalSec=0
 
 [Service]
+ExecStartPre=%h/.local/bin/vnc-screen-size
 ExecStart=/usr/bin/x11vnc -display :0 -auth %h/.Xauthority -localhost -rfbport 5900 -no6 -rfbauth %h/.vnc/passwd -forever -shared -repeat -noncache
 Restart=always
 RestartSec=10
